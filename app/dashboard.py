@@ -120,7 +120,8 @@ _PAGE = """<!doctype html>
   <section class="kpis" id="kpis"></section>
   <section class="card"><h2>Requests ao longo do tempo</h2><div class="chart"><canvas id="series"></canvas></div></section>
   <section class="grid">
-    <div class="card"><h2>Países</h2><div class="bars" id="countries"></div></div>
+    <div class="card"><h2>Brasil × Outro</h2><div class="bars" id="countries"></div></div>
+    <div class="card"><h2>Estados</h2><div class="bars" id="states"></div></div>
     <div class="card"><h2>Cidades</h2><div class="bars" id="cities"></div></div>
     <div class="card"><h2>Celulares (pela resolução)</h2><div class="bars" id="devices"></div></div>
     <div class="card"><h2>Cliente</h2><div class="bars" id="clients"></div></div>
@@ -154,11 +155,17 @@ function flag(code) {
   if (!code || !/^[A-Z]{2}$/.test(code)) return "";
   return String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) + " ";
 }
-const regionNames = (() => { try { return new Intl.DisplayNames(["pt-BR"], { type: "region" }); } catch { return null; } })();
+const UF = {
+  AC: "Acre", AL: "Alagoas", AP: "Amapá", AM: "Amazonas", BA: "Bahia", CE: "Ceará", DF: "Distrito Federal",
+  ES: "Espírito Santo", GO: "Goiás", MA: "Maranhão", MT: "Mato Grosso", MS: "Mato Grosso do Sul",
+  MG: "Minas Gerais", PA: "Pará", PB: "Paraíba", PR: "Paraná", PE: "Pernambuco", PI: "Piauí",
+  RJ: "Rio de Janeiro", RN: "Rio Grande do Norte", RS: "Rio Grande do Sul", RO: "Rondônia", RR: "Roraima",
+  SC: "Santa Catarina", SP: "São Paulo", SE: "Sergipe", TO: "Tocantins",
+};
 function countryName(code) {
-  if (!code) return "Desconhecido (sem dados de origem)";
-  try { return flag(code) + (regionNames ? regionNames.of(code) : code); } catch { return code; }
+  return code === "BR" ? flag("BR") + "Brasil" : "Outro (fora do Brasil ou sem localização)";
 }
+function stateName(code) { return UF[code] ? `${UF[code]} (${code})` : String(code); }
 
 function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
@@ -234,7 +241,7 @@ function recent(rows, off) {
     const d = new Date((ts + off) * 1000);
     const when = `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")} ` +
       `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")}`;
-    const place = [city, region].filter(Boolean).join(", ");
+    const place = country === "BR" ? (city ? `${city} · ${region || "?"}` : region ? stateName(region) : "Brasil") : "Outro";
     return el("tr", {}, [
       el("td", { text: when }),
       el("td", { class: status >= 400 ? "err" : "", text: String(status) }),
@@ -243,7 +250,7 @@ function recent(rows, off) {
       el("td", { text: `${w}×${h}${given ? "" : " (padrão)"}` }),
       el("td", { text: client || "—" }),
       el("td", { text: [platform, osv].filter(Boolean).join(" · ") || "—" }),
-      el("td", { text: (country ? flag(country) + country : "—") + (place ? " · " + place : "") }),
+      el("td", { text: place }),
       el("td", { text: `${bg}/${color}/${shape}` }),
       el("td", {}, [el("span", { class: "pill", text: via })]),
     ]);
@@ -260,6 +267,7 @@ async function load() {
     kpis(data.totals);
     series(data);
     bars("countries", data.countries, countryName);
+    bars("states", data.states, stateName);
     bars("cities", data.cities);
     bars("devices", data.devices);
     bars("clients", data.clients);

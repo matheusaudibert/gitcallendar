@@ -22,6 +22,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -208,6 +209,34 @@ _geo_reader = None
 _geo_mtime = 0.0
 
 
+def _plain(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower().strip()
+
+
+# DB-IP Lite has no subdivision ISO codes and names states in English, so map
+# names (accent-insensitive) to the UF abbreviation.
+_BR_STATES = {
+    _plain(name): uf
+    for uf, names in {
+        "AC": ["Acre"], "AL": ["Alagoas"], "AP": ["Amapá"], "AM": ["Amazonas"], "BA": ["Bahia"],
+        "CE": ["Ceará"], "DF": ["Distrito Federal", "Federal District"], "ES": ["Espírito Santo"],
+        "GO": ["Goiás"], "MA": ["Maranhão"], "MT": ["Mato Grosso"], "MS": ["Mato Grosso do Sul"],
+        "MG": ["Minas Gerais"], "PA": ["Pará"], "PB": ["Paraíba"], "PR": ["Paraná"],
+        "PE": ["Pernambuco"], "PI": ["Piauí"], "RJ": ["Rio de Janeiro"],
+        "RN": ["Rio Grande do Norte"], "RS": ["Rio Grande do Sul"], "RO": ["Rondônia"],
+        "RR": ["Roraima"], "SC": ["Santa Catarina"], "SP": ["São Paulo"], "SE": ["Sergipe"],
+        "TO": ["Tocantins"],
+    }.items()
+    for name in names
+}
+
+
+def br_state_code(name: str | None) -> str | None:
+    if not name:
+        return None
+    return _BR_STATES.get(_plain(name.replace("State of ", "").replace("Estado de ", "")))
+
+
 def _geo_lookup(ip: str | None) -> tuple[str | None, str | None, str | None]:
     """(country ISO code, region, city) for an IP, or Nones when no database
     is installed. Reopens the file when it is replaced by a monthly update."""
@@ -233,9 +262,12 @@ def _geo_lookup(ip: str | None) -> tuple[str | None, str | None, str | None]:
         return names.get("pt-BR") or names.get("en")
 
     country = (rec.get("country") or {}).get("iso_code")
+    if country != "BR":
+        # Only Brazil is broken down; everything else is reported as "Outro".
+        return country, None, None
     subdivisions = rec.get("subdivisions") or []
-    region = name(subdivisions[0]) if subdivisions else None
-    return country, region, name(rec.get("city"))
+    state = name(subdivisions[0]) if subdivisions else None
+    return country, br_state_code(state) or state, name(rec.get("city"))
 
 
 # --------------------------------------------------------------------------
@@ -395,12 +427,9 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
             "p95_ms": p95_row[0][0] if p95_row else 0,
         },
         "series": [list(r) for r in series],
-        "countries": top("country", 15),
-        "cities": top(
-            "COALESCE(city, '?') || ', ' || COALESCE(region, '?') || ' · ' || COALESCE(country, '?')",
-            15,
-            "AND city IS NOT NULL",
-        ),
+        "countries": top("CASE WHEN country = 'BR' THEN 'BR' ELSE 'Outro' END", 2),
+        "states": top("region", 27, "AND country = 'BR' AND region IS NOT NULL"),
+        "cities": top("city || ' · ' || COALESCE(region, '?')", 20, "AND country = 'BR' AND city IS NOT NULL"),
         "devices": sorted(([k, *v] for k, v in devices.items()), key=lambda r: -r[1])[:15],
         "clients": top("client"),
         "os_versions": top("COALESCE(platform, '?') || ' · ' || COALESCE(os_version, 'versão ?')"),
