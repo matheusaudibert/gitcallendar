@@ -1,53 +1,160 @@
-"""Password-protected usage dashboard at /dashboard (HTTP Basic auth; any
-username, password = DASHBOARD_PASSWORD). Disabled (404) when the password
-isn't configured."""
+"""Private usage dashboard at /dashboard.
+
+Login is a small form (user DASHBOARD_USER, default "audi", and
+DASHBOARD_PASSWORD) that sets a signed, HttpOnly session cookie valid for a
+year, so the browser stays logged in. Changing the password invalidates every
+existing session. Disabled (404) when the password isn't configured.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import os
 import secrets
+import time
 from datetime import datetime
+from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import analytics
 
+DASHBOARD_USER = os.environ.get("DASHBOARD_USER", "audi")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 DASHBOARD_TZ = ZoneInfo(os.environ.get("DASHBOARD_TZ", "America/Sao_Paulo"))
 NO_STORE = {"Cache-Control": "no-store", "Vercel-CDN-Cache-Control": "no-store"}
 
+SESSION_COOKIE = "gc_dash"
+SESSION_TTL = 365 * 86400
+# The signing key depends on the password, so a password change logs everyone out.
+_SESSION_KEY = hashlib.sha256(
+    f"gc-dashboard|{DASHBOARD_USER}|{DASHBOARD_PASSWORD}|{os.environ.get('ORIGIN_SECRET', '')}".encode()
+).digest()
+
 router = APIRouter()
-_basic = HTTPBasic(auto_error=False)
 
 
-def _require_auth(credentials: HTTPBasicCredentials | None = Depends(_basic)) -> None:
+def _sign(expires: int) -> str:
+    mac = hmac.new(_SESSION_KEY, f"{DASHBOARD_USER}|{expires}".encode(), hashlib.sha256).hexdigest()
+    return f"{expires}.{mac}"
+
+
+def _logged_in(request: Request) -> bool:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    expires = token.partition(".")[0]
+    if not expires.isdigit() or int(expires) < time.time():
+        return False
+    return secrets.compare_digest(token, _sign(int(expires)))
+
+
+def _enabled() -> None:
     if not DASHBOARD_PASSWORD:
         raise HTTPException(status_code=404)
-    if credentials is None or not secrets.compare_digest(
-        credentials.password.encode(), DASHBOARD_PASSWORD.encode()
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized",
-            headers={"WWW-Authenticate": 'Basic realm="gitcalendar dashboard"', **NO_STORE},
-        )
 
 
-@router.get("/dashboard", response_class=HTMLResponse, dependencies=[Depends(_require_auth)])
-async def dashboard_page() -> HTMLResponse:
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+@router.get("/dashboard", response_class=HTMLResponse)
+async def dashboard_page(request: Request) -> HTMLResponse:
+    _enabled()
+    if not _logged_in(request):
+        return HTMLResponse(_login_page(), headers=NO_STORE)
     return HTMLResponse(_PAGE, headers=NO_STORE)
 
 
-@router.get("/dashboard/api/stats", dependencies=[Depends(_require_auth)])
-async def dashboard_stats(range: str = Query("24h")) -> JSONResponse:
+@router.post("/dashboard/login")
+async def dashboard_login(request: Request):
+    _enabled()
+    form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    user = (form.get("user") or [""])[0].strip()
+    password = (form.get("password") or [""])[0]
+    ok_user = secrets.compare_digest(user.lower().encode(), DASHBOARD_USER.lower().encode())
+    ok_pass = secrets.compare_digest(password.encode(), DASHBOARD_PASSWORD.encode())
+    if not (ok_user and ok_pass):
+        return HTMLResponse(_login_page("Usuário ou senha incorretos."), status_code=401, headers=NO_STORE)
+
+    response = RedirectResponse("/dashboard", status_code=303, headers=NO_STORE)
+    response.set_cookie(
+        SESSION_COOKIE,
+        _sign(int(time.time()) + SESSION_TTL),
+        max_age=SESSION_TTL,
+        path="/dashboard",
+        httponly=True,
+        secure=_is_https(request),
+        samesite="lax",
+    )
+    return response
+
+
+@router.post("/dashboard/logout")
+async def dashboard_logout():
+    response = RedirectResponse("/dashboard", status_code=303, headers=NO_STORE)
+    response.delete_cookie(SESSION_COOKIE, path="/dashboard")
+    return response
+
+
+@router.get("/dashboard/api/stats")
+async def dashboard_stats(request: Request, range: str = Query("24h")) -> JSONResponse:
+    _enabled()
+    if not _logged_in(request):
+        return JSONResponse({"detail": "login required"}, status_code=401, headers=NO_STORE)
     offset = int(datetime.now(DASHBOARD_TZ).utcoffset().total_seconds())
     data = await asyncio.to_thread(analytics.stats, range, offset)
     data["tz_offset"] = offset
     return JSONResponse(data, headers=NO_STORE)
+
+
+def _login_page(error: str = "") -> str:
+    message = f'<p class="err">{error}</p>' if error else ""
+    return _LOGIN.replace("<!--ERROR-->", message)
+
+
+_LOGIN = """<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>gitcalendar · entrar</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg);
+         color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  form { width: 100%; max-width: 340px; background: var(--panel); border: 1px solid var(--border);
+         border-radius: 12px; padding: 28px 24px; display: grid; gap: 14px; }
+  h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; display: flex; gap: 10px; align-items: center; }
+  .dots { display: grid; grid-template-columns: repeat(4, 8px); gap: 3px; }
+  .dots i { width: 8px; height: 8px; border-radius: 2px; display: block; }
+  label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+  input { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 9px 11px;
+          color: var(--text); font: inherit; }
+  input:focus { outline: 2px solid #26a641; outline-offset: -1px; border-color: transparent; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 6px; padding: 10px; font: inherit;
+           font-weight: 600; cursor: pointer; }
+  button:hover { background: #2ea043; }
+  .err { margin: 0; color: #f85149; font-size: 13px; }
+  .hint { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<form method="post" action="/dashboard/login">
+  <h1><span class="dots"><i style="background:#0e4429"></i><i style="background:#006d32"></i><i style="background:#26a641"></i><i style="background:#39d353"></i></span>gitcalendar · consumo</h1>
+  <!--ERROR-->
+  <label>Usuário <input name="user" autocomplete="username" autocapitalize="none" required autofocus></label>
+  <label>Senha <input name="password" type="password" autocomplete="current-password" required></label>
+  <button type="submit">Entrar</button>
+  <p class="hint">Você continua conectado neste navegador por 1 ano.</p>
+</form>
+</body>
+</html>
+"""
 
 
 _PAGE = """<!doctype html>
@@ -77,6 +184,9 @@ _PAGE = """<!doctype html>
                    cursor: pointer; font: inherit; }
   .ranges button.on { background: var(--green-2); color: #fff; }
   .meta { color: var(--muted); font-size: 12px; }
+  .logout { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 6px;
+            padding: 5px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+  .logout:hover { color: var(--text); border-color: var(--muted); }
   main { padding: 20px 24px 40px; max-width: 1400px; margin: 0 auto; display: grid; gap: 16px; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; }
@@ -115,6 +225,7 @@ _PAGE = """<!doctype html>
     <button data-r="30d">30 dias</button><button data-r="90d">90 dias</button>
   </div>
   <div class="meta" id="meta">carregando…</div>
+  <form method="post" action="/dashboard/logout"><button class="logout" type="submit">Sair</button></form>
 </header>
 <main>
   <section class="kpis" id="kpis"></section>
@@ -262,6 +373,7 @@ async function load() {
   try {
     // location.origin never carries user:pass, which fetch() would reject.
     const res = await fetch(`${location.origin}/dashboard/api/stats?range=${encodeURIComponent(range)}`, { cache: "no-store" });
+    if (res.status === 401) { location.reload(); return; }  // session expired -> login page
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     kpis(data.totals);
