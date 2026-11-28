@@ -1,11 +1,15 @@
 """gitcalendar backend: turns a GitHub username into a yearly commit-dot
-wallpaper image (and the raw data behind it). Pure backend — no UI here; a
-separate frontend/automation repo is expected to call this API.
+wallpaper image (and the raw data behind it). The only UI is the private
+usage dashboard at /dashboard (see dashboard.py); a separate
+frontend/automation repo is expected to call this API.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
+import time
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -23,7 +27,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import analytics
 from .cache import DEFAULT_TTL_SECONDS, TTLCache
+from .dashboard import router as dashboard_router
 from .clock import today as clock_today
 from .github_client import (
     GitHubFetchError,
@@ -59,6 +65,36 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+app.include_router(dashboard_router)
+
+_log = logging.getLogger("gitcalendar.analytics")
+
+
+@app.middleware("http")
+async def _record_usage(request: Request, call_next):
+    """Stores every /graph hit for the /dashboard page. Recording failures are
+    logged and never affect the response."""
+    if request.url.path != "/graph" or request.method != "GET":
+        return await call_next(request)
+    started = time.perf_counter()
+    response = await call_next(request)
+    try:
+        qp = dict(request.query_params)
+        width, height = _resolve_resolution(qp.get("width"), qp.get("height"))
+        origin = analytics.resolve_origin(request.headers, request.client.host if request.client else None)
+        await asyncio.to_thread(
+            analytics.record,
+            status=response.status_code,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            query=qp,
+            user_agent=request.headers.get("user-agent", ""),
+            origin=origin,
+            width=width,
+            height=height,
+        )
+    except Exception:  # noqa: BLE001 - analytics must never break the API
+        _log.exception("failed to record request")
+    return response
 
 # Two cache layers in front of GitHub, both keyed only by user + year — never
 # by the rendering options — so every personalization of the same profile
@@ -253,9 +289,12 @@ async def get_wallpaper(
         return Response(
             content=png_bytes,
             media_type="image/png",
-            # s-maxage lets Vercel's CDN serve repeat hits of the exact same
-            # URL without running the function at all.
-            headers={"Cache-Control": "public, max-age=3600, s-maxage=3600"},
+            # Clients may cache for an hour, but the Vercel proxy must not:
+            # every hit has to reach this server to show up on /dashboard.
+            headers={
+                "Cache-Control": "public, max-age=3600",
+                "Vercel-CDN-Cache-Control": "no-store",
+            },
         )
     except HTTPException as exc:
         # Always hand back an image, even on failure, so automation that

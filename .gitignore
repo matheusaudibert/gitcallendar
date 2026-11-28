@@ -15,3 +15,6 @@ iphone_audit/
 
 # prints de teste
 image*.png
+
+# analytics database (local dev)
+data/

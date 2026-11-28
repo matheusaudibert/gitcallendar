@@ -1,0 +1,378 @@
+"""Request analytics: every /graph hit is stored in a small SQLite database so
+the /dashboard page can show volume, origin (country/city), devices and
+clients.
+
+Privacy: the raw IP is never stored, only a salted hash of it (to count
+unique visitors) plus the coarse location Vercel already resolved.
+
+Origin data comes from the headers Vercel adds when it proxies a request
+(`x-vercel-forwarded-for`, `x-vercel-ip-country`, ...). They are trusted only
+when the request also carries the shared `x-origin-secret` (set by the Vercel
+proxy project), so anyone calling the VPS directly cannot forge them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import unquote
+
+DB_PATH = Path(os.environ.get("ANALYTICS_DB_PATH", "data/analytics.db"))
+RETENTION_DAYS = int(os.environ.get("ANALYTICS_RETENTION_DAYS", "180"))
+ORIGIN_SECRET = os.environ.get("ORIGIN_SECRET", "")
+RESOLUTIONS_PATH = Path(__file__).resolve().parent.parent / "RESOLUTIONS.md"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS requests (
+    id          INTEGER PRIMARY KEY,
+    ts          INTEGER NOT NULL,
+    status      INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    username    TEXT,
+    width       INTEGER,
+    height      INTEGER,
+    size_given  INTEGER NOT NULL DEFAULT 0,
+    shape       TEXT,
+    background  TEXT,
+    color       TEXT,
+    language    TEXT,
+    client      TEXT,
+    platform    TEXT,
+    os_version  TEXT,
+    user_agent  TEXT,
+    visitor     TEXT,
+    country     TEXT,
+    region      TEXT,
+    city        TEXT,
+    via         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests(ts);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+_lock = threading.Lock()
+_conn: sqlite3.Connection | None = None
+_salt: str = ""
+_inserts_since_prune = 0
+
+
+def _connection() -> sqlite3.Connection:
+    global _conn, _salt
+    if _conn is None:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.executescript(_SCHEMA)
+        row = conn.execute("SELECT value FROM meta WHERE key='salt'").fetchone()
+        if row:
+            _salt = row[0]
+        else:
+            _salt = secrets.token_hex(16)
+            conn.execute("INSERT INTO meta(key, value) VALUES('salt', ?)", (_salt,))
+        _conn = conn
+    return _conn
+
+
+# --------------------------------------------------------------------------
+# Client / platform detection from the User-Agent
+# --------------------------------------------------------------------------
+
+_DARWIN_RE = re.compile(r"Darwin/(\d+)")
+_IOS_RE = re.compile(r"(?:iPhone OS|CPU OS|iOS)[ /](\d+)[_.](\d+)")
+_ANDROID_RE = re.compile(r"Android (\d+(?:\.\d+)?)")
+_BOT_RE = re.compile(
+    r"bot|crawl|spider|preview|discord|telegram|whatsapp|slack|facebookexternalhit|embed",
+    re.IGNORECASE,
+)
+
+
+def _ios_from_darwin(major: int) -> str | None:
+    # Darwin 25 shipped with iOS 26 (Apple jumped versions); before that
+    # iOS = Darwin - 6 (Darwin 24 -> iOS 18, 23 -> 17, ...).
+    if major >= 25:
+        return f"iOS {major + 1}"
+    if major >= 17:
+        return f"iOS {major - 6}"
+    return None
+
+
+def classify_user_agent(ua: str) -> tuple[str, str, str | None]:
+    """Returns (client, platform, os_version) for a User-Agent string."""
+    if not ua:
+        return "Desconhecido", "Desconhecido", None
+
+    os_version: str | None = None
+    m = _IOS_RE.search(ua)
+    if m:
+        os_version = f"iOS {m.group(1)}.{m.group(2)}"
+    elif (d := _DARWIN_RE.search(ua)) and "Mac OS X" not in ua:
+        os_version = _ios_from_darwin(int(d.group(1)))
+    if (a := _ANDROID_RE.search(ua)) and os_version is None:
+        os_version = f"Android {a.group(1)}"
+
+    low = ua.lower()
+    if "github-camo" in low:
+        return "GitHub README (Camo)", "Web", None
+    if any(k in ua for k in ("Shortcuts", "WorkflowKit", "BackgroundShortcutRunner")):
+        return "Atalhos (iOS)", "iPhone", os_version
+    if "iphone" in low or "ipad" in low or ("cfnetwork" in low and "darwin" in low):
+        if "safari" in low and "mozilla" in low:
+            return "Navegador (iOS)", "iPhone", os_version
+        return "App iOS", "iPhone", os_version
+    for name in ("Tasker", "MacroDroid", "Automate", "HTTP Shortcuts"):
+        if name.lower() in low:
+            return f"{name} (Android)", "Android", os_version
+    if "android" in low:
+        if "mozilla" in low:
+            return "Navegador (Android)", "Android", os_version
+        return "App Android", "Android", os_version
+    if "okhttp" in low or "dalvik" in low:
+        return "App Android", "Android", os_version
+    if _BOT_RE.search(ua):
+        return "Bot / preview de link", "Web", None
+    if any(k in low for k in ("curl", "wget", "python", "httpx", "go-http", "node", "axios", "postman")):
+        return "Script / CLI", "Outro", None
+    if "mozilla" in low:
+        return "Navegador (desktop)", "Desktop", None
+    return "Outro", "Outro", None
+
+
+# --------------------------------------------------------------------------
+# Device lookup by resolution (from RESOLUTIONS.md)
+# --------------------------------------------------------------------------
+
+_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*$")
+
+
+def _load_resolutions() -> dict[tuple[int, int], dict[str, list[str]]]:
+    table: dict[tuple[int, int], dict[str, list[str]]] = {}
+    try:
+        lines = RESOLUTIONS_PATH.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return table
+    section = ""
+    for line in lines:
+        if line.startswith("## "):
+            section = "iphone" if "iphone" in line.lower() else "android"
+            continue
+        m = _ROW_RE.match(line)
+        if m and section:
+            name, height, width = m.group(1), int(m.group(2)), int(m.group(3))
+            table.setdefault((width, height), {"iphone": [], "android": []})[section].append(name)
+    return table
+
+
+RESOLUTIONS = _load_resolutions()
+
+
+def device_label(width: int | None, height: int | None, size_given: bool, platform: str | None) -> str:
+    """Best guess of the device family behind a resolution. Several phones
+    share a resolution, so this is a family, not an exact model."""
+    if not width or not height:
+        return "Desconhecido"
+    suffix = "" if size_given else " · tamanho padrão"
+    match = RESOLUTIONS.get((width, height))
+    if not match:
+        return f"Personalizado {width}×{height}{suffix}"
+
+    iphones, androids = match["iphone"], match["android"]
+    if platform == "Android" and androids:
+        names, kind = androids, "android"
+    elif platform == "iPhone" and iphones:
+        names, kind = iphones, "iphone"
+    elif iphones:
+        names, kind = iphones, "iphone"
+    else:
+        names, kind = androids, "android"
+
+    if kind == "iphone" or len(names) <= 2:
+        return " / ".join(names) + suffix
+    return f"Android {width}×{height} ({len(names)} modelos, ex.: {names[0]}){suffix}"
+
+
+# --------------------------------------------------------------------------
+# Recording
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class Origin:
+    ip: str | None
+    country: str | None
+    region: str | None
+    city: str | None
+    via: str
+
+
+def resolve_origin(headers, peer_ip: str | None) -> Origin:
+    """Trusts Vercel's client headers only when the shared secret matches."""
+    supplied = headers.get("x-origin-secret", "")
+    if ORIGIN_SECRET and supplied and secrets.compare_digest(supplied, ORIGIN_SECRET):
+        forwarded = headers.get("x-vercel-forwarded-for") or headers.get("x-real-ip") or ""
+        ip = forwarded.split(",")[0].strip() or None
+
+        def geo(name: str) -> str | None:
+            value = headers.get(name)
+            return unquote(value)[:80] if value else None
+
+        return Origin(ip, geo("x-vercel-ip-country"), geo("x-vercel-ip-country-region"), geo("x-vercel-ip-city"), "vercel")
+
+    # Direct hit (or proxy without the secret): Traefik sets X-Real-Ip to the
+    # actual TCP peer, which can't be spoofed by the client.
+    ip = headers.get("x-real-ip") or peer_ip
+    return Origin(ip, None, None, None, "direto")
+
+
+def _visitor_hash(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    return hashlib.sha256(f"{_salt}|{ip}".encode()).hexdigest()[:16]
+
+
+def record(
+    *,
+    status: int,
+    duration_ms: int,
+    query: dict[str, str],
+    user_agent: str,
+    origin: Origin,
+    width: int,
+    height: int,
+) -> None:
+    global _inserts_since_prune
+    client, platform, os_version = classify_user_agent(user_agent)
+    with _lock:
+        conn = _connection()
+        conn.execute(
+            """INSERT INTO requests (ts, status, duration_ms, username, width, height, size_given,
+                   shape, background, color, language, client, platform, os_version, user_agent,
+                   visitor, country, region, city, via)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                int(time.time()),
+                status,
+                duration_ms,
+                (query.get("username") or "")[:40] or None,
+                width,
+                height,
+                int("width" in query or "height" in query),
+                (query.get("shape") or "rounded")[:20],
+                (query.get("background") or "github")[:20],
+                (query.get("color") or "green")[:20],
+                (query.get("language") or "en")[:10],
+                client,
+                platform,
+                os_version,
+                user_agent[:300] or None,
+                _visitor_hash(origin.ip),
+                origin.country,
+                origin.region,
+                origin.city,
+                origin.via,
+            ),
+        )
+        _inserts_since_prune += 1
+        if _inserts_since_prune >= 1000:
+            _inserts_since_prune = 0
+            conn.execute("DELETE FROM requests WHERE ts < ?", (int(time.time()) - RETENTION_DAYS * 86400,))
+
+
+# --------------------------------------------------------------------------
+# Queries for the dashboard
+# --------------------------------------------------------------------------
+
+RANGES = {"24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
+
+
+def stats(range_key: str, tz_offset_seconds: int) -> dict:
+    span = RANGES.get(range_key, RANGES["24h"])
+    now = int(time.time())
+    since = now - span
+    bucket = 3600 if span <= 7 * 86400 else 86400
+
+    with _lock:
+        conn = _connection()
+        q = lambda sql, *args: conn.execute(sql, (since, *args)).fetchall()  # noqa: E731
+
+        total, visitors, users, errors, avg_ms = q(
+            """SELECT COUNT(*), COUNT(DISTINCT visitor), COUNT(DISTINCT lower(username)),
+                      SUM(status >= 400), AVG(duration_ms)
+               FROM requests WHERE ts >= ?"""
+        )[0]
+        p95_row = q(
+            "SELECT duration_ms FROM requests WHERE ts >= ? ORDER BY duration_ms LIMIT 1 OFFSET ?",
+            max(int((total or 0) * 0.95) - 1, 0),
+        )
+
+        # Buckets are aligned to the viewer's local hour/day, then shifted back to UTC.
+        series = conn.execute(
+            f"""SELECT ((ts + ?) / {bucket}) * {bucket} - ? AS b, COUNT(*), COUNT(DISTINCT visitor),
+                       SUM(status >= 400)
+                FROM requests WHERE ts >= ? GROUP BY b ORDER BY b""",
+            (tz_offset_seconds, tz_offset_seconds, since),
+        ).fetchall()
+
+        def top(column: str, limit: int = 10, where: str = "") -> list[list]:
+            rows = q(
+                f"""SELECT {column} AS k, COUNT(*) AS n, COUNT(DISTINCT visitor)
+                    FROM requests WHERE ts >= ? {where} GROUP BY k ORDER BY n DESC LIMIT ?""",
+                limit,
+            )
+            return [list(r) for r in rows]
+
+        device_rows = q(
+            """SELECT width, height, size_given, platform, COUNT(*), COUNT(DISTINCT visitor)
+               FROM requests WHERE ts >= ? GROUP BY width, height, size_given, platform"""
+        )
+        recent = conn.execute(
+            """SELECT ts, status, duration_ms, username, width, height, size_given, client, platform,
+                      os_version, country, region, city, via, background, color, shape
+               FROM requests ORDER BY id DESC LIMIT 100"""
+        ).fetchall()
+
+    devices: dict[str, list[int]] = {}
+    for width, height, size_given, platform, n, v in device_rows:
+        label = device_label(width, height, bool(size_given), platform)
+        agg = devices.setdefault(label, [0, 0])
+        agg[0] += n
+        agg[1] += v
+
+    return {
+        "range": range_key if range_key in RANGES else "24h",
+        "bucket": bucket,
+        "generated_at": now,
+        "totals": {
+            "requests": total or 0,
+            "visitors": visitors or 0,
+            "usernames": users or 0,
+            "errors": errors or 0,
+            "avg_ms": round(avg_ms or 0),
+            "p95_ms": p95_row[0][0] if p95_row else 0,
+        },
+        "series": [list(r) for r in series],
+        "countries": top("country", 15),
+        "cities": top(
+            "COALESCE(city, '?') || ', ' || COALESCE(region, '?') || ' · ' || COALESCE(country, '?')",
+            15,
+            "AND city IS NOT NULL",
+        ),
+        "devices": sorted(([k, *v] for k, v in devices.items()), key=lambda r: -r[1])[:15],
+        "clients": top("client"),
+        "os_versions": top("COALESCE(platform, '?') || ' · ' || COALESCE(os_version, 'versão ?')"),
+        "usernames": top("lower(username)", 15),
+        "backgrounds": top("background"),
+        "colors": top("color"),
+        "shapes": top("shape"),
+        "languages": top("language"),
+        "statuses": top("status"),
+        "via": top("via"),
+        "recent": [list(r) for r in recent],
+    }
