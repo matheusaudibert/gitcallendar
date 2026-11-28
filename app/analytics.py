@@ -5,10 +5,12 @@ clients.
 Privacy: the raw IP is never stored, only a salted hash of it (to count
 unique visitors) plus the coarse location Vercel already resolved.
 
-Origin data comes from the headers Vercel adds when it proxies a request
-(`x-vercel-forwarded-for`, `x-vercel-ip-country`, ...). They are trusted only
-when the request also carries the shared `x-origin-secret` (set by the Vercel
-proxy project), so anyone calling the VPS directly cannot forge them.
+The client IP comes from `x-vercel-forwarded-for`, added by the Vercel proxy
+project. It is trusted only when the request also carries the shared
+`x-origin-secret`, so anyone calling the VPS directly cannot forge it.
+Country/region/city come from a local GeoIP database (DB-IP / MaxMind .mmdb
+at GEOIP_DB_PATH) when present — Vercel does not forward its geo headers on
+external rewrites.
 """
 
 from __future__ import annotations
@@ -22,12 +24,12 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
 
 DB_PATH = Path(os.environ.get("ANALYTICS_DB_PATH", "data/analytics.db"))
 RETENTION_DAYS = int(os.environ.get("ANALYTICS_RETENTION_DAYS", "180"))
 ORIGIN_SECRET = os.environ.get("ORIGIN_SECRET", "")
 RESOLUTIONS_PATH = Path(__file__).resolve().parent.parent / "RESOLUTIONS.md"
+GEOIP_DB_PATH = Path(os.environ.get("GEOIP_DB_PATH", "data/geoip-city.mmdb"))
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -199,6 +201,44 @@ def device_label(width: int | None, height: int | None, size_given: bool, platfo
 
 
 # --------------------------------------------------------------------------
+# GeoIP (optional)
+# --------------------------------------------------------------------------
+
+_geo_reader = None
+_geo_mtime = 0.0
+
+
+def _geo_lookup(ip: str | None) -> tuple[str | None, str | None, str | None]:
+    """(country ISO code, region, city) for an IP, or Nones when no database
+    is installed. Reopens the file when it is replaced by a monthly update."""
+    global _geo_reader, _geo_mtime
+    if not ip:
+        return None, None, None
+    try:
+        mtime = GEOIP_DB_PATH.stat().st_mtime
+    except OSError:
+        return None, None, None
+    try:
+        if _geo_reader is None or mtime != _geo_mtime:
+            import maxminddb
+
+            _geo_reader = maxminddb.open_database(str(GEOIP_DB_PATH))
+            _geo_mtime = mtime
+        rec = _geo_reader.get(ip) or {}
+    except Exception:  # noqa: BLE001 - bad IP or unreadable file: just no geo
+        return None, None, None
+
+    def name(node) -> str | None:
+        names = (node or {}).get("names") or {}
+        return names.get("pt-BR") or names.get("en")
+
+    country = (rec.get("country") or {}).get("iso_code")
+    subdivisions = rec.get("subdivisions") or []
+    region = name(subdivisions[0]) if subdivisions else None
+    return country, region, name(rec.get("city"))
+
+
+# --------------------------------------------------------------------------
 # Recording
 # --------------------------------------------------------------------------
 
@@ -209,26 +249,22 @@ class Origin:
     country: str | None
     region: str | None
     city: str | None
-    via: str
+    via: str  # "vercel" (trusted proxy) or "direto"
 
 
 def resolve_origin(headers, peer_ip: str | None) -> Origin:
     """Trusts Vercel's client headers only when the shared secret matches."""
     supplied = headers.get("x-origin-secret", "")
     if ORIGIN_SECRET and supplied and secrets.compare_digest(supplied, ORIGIN_SECRET):
-        forwarded = headers.get("x-vercel-forwarded-for") or headers.get("x-real-ip") or ""
+        # On external rewrites Vercel sends the client IP here; X-Real-Ip is
+        # Vercel's own egress IP (set by Traefik), so it must not be used.
+        forwarded = headers.get("x-vercel-forwarded-for") or headers.get("x-vercel-proxied-for") or ""
         ip = forwarded.split(",")[0].strip() or None
-
-        def geo(name: str) -> str | None:
-            value = headers.get(name)
-            return unquote(value)[:80] if value else None
-
-        return Origin(ip, geo("x-vercel-ip-country"), geo("x-vercel-ip-country-region"), geo("x-vercel-ip-city"), "vercel")
+        return Origin(ip, None, None, None, "vercel")
 
     # Direct hit (or proxy without the secret): Traefik sets X-Real-Ip to the
     # actual TCP peer, which can't be spoofed by the client.
-    ip = headers.get("x-real-ip") or peer_ip
-    return Origin(ip, None, None, None, "direto")
+    return Origin(headers.get("x-real-ip") or peer_ip, None, None, None, "direto")
 
 
 def _visitor_hash(ip: str | None) -> str | None:
@@ -249,6 +285,7 @@ def record(
 ) -> None:
     global _inserts_since_prune
     client, platform, os_version = classify_user_agent(user_agent)
+    country, region, city = _geo_lookup(origin.ip)
     with _lock:
         conn = _connection()
         conn.execute(
@@ -273,9 +310,9 @@ def record(
                 os_version,
                 user_agent[:300] or None,
                 _visitor_hash(origin.ip),
-                origin.country,
-                origin.region,
-                origin.city,
+                country,
+                (region or "")[:80] or None,
+                (city or "")[:80] or None,
                 origin.via,
             ),
         )
