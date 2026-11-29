@@ -25,23 +25,22 @@ const point = (radius: number, degrees: number) => {
 };
 
 /**
- * Lays segments clockwise from 12 o'clock as round-capped arcs. Each arc is
- * shortened by the gap plus its own cap, so neighbouring pills keep an even
- * gap. Arcs too small for their caps collapse to a dot.
+ * Lays segments clockwise from 12 o'clock as square-ended arcs. Each arc is
+ * shortened by half the gap on each side, so neighbours keep an even
+ * gap.
  */
 export function buildDonut(
   segments: readonly DonutSegment[],
-  { radius, thickness, gap }: { radius: number; thickness: number; gap: number },
+  { radius, gap }: { radius: number; thickness: number; gap: number },
 ) {
   const valid = segments.filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
   const total = valid.reduce((sum, segment) => sum + segment.value, 0);
-  const capDegrees = ((thickness / 2) / radius) * (180 / Math.PI);
   const single = valid.length === 1;
   let cursor = 0;
   const placed: PlacedSegment[] = valid.map((segment) => {
     const share = total ? segment.value / total : 0;
     const sweep = share * 360;
-    const inset = single ? 0 : gap / 2 + capDegrees;
+    const inset = single ? 0 : gap / 2;
     const start = cursor + inset;
     const end = Math.max(start + 0.01, cursor + sweep - inset);
     cursor += sweep;

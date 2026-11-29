@@ -71,7 +71,7 @@ export function DonutChartPlot({ children, className }: DonutChartPlotProps) {
                 fill="none"
                 stroke={segment.color}
                 strokeWidth={thickness}
-                strokeLinecap="round"
+                strokeLinecap="butt"
                 style={RING_ORIGIN}
                 initial={reduce ? false : { opacity: 0 }}
                 animate={
@@ -108,7 +108,7 @@ export function DonutChartPlot({ children, className }: DonutChartPlotProps) {
               fill="none"
               stroke="transparent"
               strokeWidth={thickness + 8}
-              strokeLinecap="round"
+              strokeLinecap="butt"
               pointerEvents={shown ? "stroke" : "none"}
               className="cursor-pointer"
               onPointerEnter={canHover ? () => setActive(segment.id) : undefined}
