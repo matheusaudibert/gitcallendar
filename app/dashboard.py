@@ -25,7 +25,7 @@ from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import analytics
@@ -69,6 +69,20 @@ def _enabled() -> None:
 
 def _is_https(request: Request) -> bool:
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+# Hosts whose root opens the dashboard (e.g. logs.thegitcalendar.com).
+DASHBOARD_HOSTS = {
+    h.strip().lower() for h in os.environ.get("DASHBOARD_HOSTS", "logs.thegitcalendar.com").split(",") if h.strip()
+}
+
+
+@router.get("/", include_in_schema=False)
+async def root(request: Request):
+    host = request.headers.get("host", "").split(":")[0].lower()
+    if host in DASHBOARD_HOSTS:
+        return RedirectResponse("/dashboard", status_code=302)
+    raise HTTPException(status_code=404)
 
 
 @router.get("/dashboard")
