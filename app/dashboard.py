@@ -81,9 +81,15 @@ async def dashboard_page():
     return FileResponse(index, media_type="text/html", headers=NO_STORE)
 
 
-@router.get("/dashboard/favicon.svg")
-async def dashboard_favicon():
-    return FileResponse(BUILD_DIR / "favicon.svg", media_type="image/svg+xml")
+# Top-level files from dashboard-ui/public (the thegitcalendar.com icon).
+_PUBLIC_FILES = {"favicon.ico": "image/x-icon", "logo.png": "image/png"}
+
+
+@router.get("/dashboard/{name}")
+async def dashboard_public_file(name: str):
+    if name not in _PUBLIC_FILES:
+        raise HTTPException(status_code=404)
+    return FileResponse(BUILD_DIR / name, media_type=_PUBLIC_FILES[name], headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/dashboard/api/session")

@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prebuild": "node -e \"require('fs').rmSync('../app/static/dashboard',{recursive:true,force:true})\""
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
