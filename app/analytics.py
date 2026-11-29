@@ -359,26 +359,37 @@ def record(
 # --------------------------------------------------------------------------
 
 RANGES = {"24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
-DAILY_WEEKS = 26
 
 
-def stats(range_key: str, tz_offset_seconds: int) -> dict:
-    span = RANGES.get(range_key, RANGES["24h"])
+def stats(
+    range_key: str,
+    tz_offset_seconds: int,
+    window: tuple[int, int] | None = None,
+    days: tuple[str, str] | None = None,
+) -> dict:
+    """Dashboard numbers for a rolling range ("24h", "7d", ...) or, when
+    `window` is given, for that exact [since, until) span: the calendar days
+    `days` (first, last), midnight to midnight."""
     now = int(time.time())
-    since = now - span
-    bucket = 3600 if span <= 7 * 86400 else 86400
+    if window:
+        since, until = window
+        range_key = "custom"
+    else:
+        range_key = range_key if range_key in RANGES else "24h"
+        since, until = now - RANGES[range_key], now + 1
+    bucket = 3600 if until - since <= 7 * 86400 + 1 else 86400
 
     with _lock:
         conn = _connection()
-        q = lambda sql, *args: conn.execute(sql, (since, *args)).fetchall()  # noqa: E731
+        q = lambda sql, *args: conn.execute(sql, (since, until, *args)).fetchall()  # noqa: E731
 
         total, visitors, users, errors, avg_ms = q(
             """SELECT COUNT(*), COUNT(DISTINCT visitor), COUNT(DISTINCT lower(username)),
                       SUM(status >= 400), AVG(duration_ms)
-               FROM requests WHERE ts >= ?"""
+               FROM requests WHERE ts >= ? AND ts < ?"""
         )[0]
         p95_row = q(
-            "SELECT duration_ms FROM requests WHERE ts >= ? ORDER BY duration_ms LIMIT 1 OFFSET ?",
+            "SELECT duration_ms FROM requests WHERE ts >= ? AND ts < ? ORDER BY duration_ms LIMIT 1 OFFSET ?",
             max(int((total or 0) * 0.95) - 1, 0),
         )
 
@@ -386,33 +397,34 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
         series = conn.execute(
             f"""SELECT ((ts + ?) / {bucket}) * {bucket} - ? AS b, COUNT(*), COUNT(DISTINCT visitor),
                        SUM(status >= 400)
-                FROM requests WHERE ts >= ? GROUP BY b ORDER BY b""",
-            (tz_offset_seconds, tz_offset_seconds, since),
+                FROM requests WHERE ts >= ? AND ts < ? GROUP BY b ORDER BY b""",
+            (tz_offset_seconds, tz_offset_seconds, since, until),
         ).fetchall()
 
         def top(column: str, limit: int = 10, where: str = "") -> list[list]:
             rows = q(
                 f"""SELECT {column} AS k, COUNT(*) AS n, COUNT(DISTINCT visitor)
-                    FROM requests WHERE ts >= ? {where} GROUP BY k ORDER BY n DESC LIMIT ?""",
+                    FROM requests WHERE ts >= ? AND ts < ? {where} GROUP BY k ORDER BY n DESC LIMIT ?""",
                 limit,
             )
             return [list(r) for r in rows]
 
         device_rows = q(
             """SELECT width, height, size_given, platform, COUNT(*), COUNT(DISTINCT visitor)
-               FROM requests WHERE ts >= ? GROUP BY width, height, size_given, platform"""
+               FROM requests WHERE ts >= ? AND ts < ? GROUP BY width, height, size_given, platform"""
         )
-        recent = conn.execute(
+        recent = q(
             """SELECT ts, status, duration_ms, username, width, height, size_given, client, platform,
                       os_version, country, region, city, via, background, color, shape
-               FROM requests ORDER BY id DESC LIMIT 100"""
-        ).fetchall()
-        # Requests per local calendar day for the activity calendar; always the
-        # last DAILY_WEEKS weeks, independent of the selected range.
+               FROM requests WHERE ts >= ? AND ts < ? ORDER BY ts DESC, id DESC LIMIT 100"""
+        )
+        # Requests per local calendar day (total, successes, errors, visitors) for the
+        # monthly view; the whole retention window, independent of the range.
         daily = conn.execute(
-            """SELECT date(ts + ?, 'unixepoch') AS day, COUNT(*) FROM requests
-               WHERE ts >= ? GROUP BY day ORDER BY day""",
-            (tz_offset_seconds, now - (DAILY_WEEKS + 1) * 7 * 86400),
+            """SELECT date(ts + ?, 'unixepoch') AS day, COUNT(*), SUM(status < 400), SUM(status >= 400),
+                      COUNT(DISTINCT visitor)
+               FROM requests WHERE ts >= ? GROUP BY day ORDER BY day""",
+            (tz_offset_seconds, now - (RETENTION_DAYS + 1) * 86400),
         ).fetchall()
 
     devices: dict[str, list[int]] = {}
@@ -423,7 +435,11 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
         agg[1] += v
 
     return {
-        "range": range_key if range_key in RANGES else "24h",
+        "range": range_key,
+        "from": days[0] if days else None,
+        "to": days[1] if days else None,
+        "since": since,
+        "until": until,
         "bucket": bucket,
         "generated_at": now,
         "totals": {
@@ -450,6 +466,6 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
         "via": top("via"),
         "recent": [list(r) for r in recent],
         "daily": [list(r) for r in daily],
-        "daily_weeks": DAILY_WEEKS,
+        "retention_days": RETENTION_DAYS,
         "today": time.strftime("%Y-%m-%d", time.gmtime(now + tz_offset_seconds)),
     }

@@ -9,7 +9,7 @@
  * stagger, values update in place. */
 
 import { motion, type Transition, useInView } from "motion/react";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 import { XYGridLines, XYTickLabels } from "../xy/axis";
@@ -39,6 +39,8 @@ export interface BarChartPlotProps {
   showGrid?: boolean;
   /** Classes merged onto the root element. */
   className?: string;
+  /** Custom (interactive) content for horizontal category labels. */
+  renderLabel?: (category: string) => ReactNode;
 }
 
 export function BarChartPlot({
@@ -46,6 +48,7 @@ export function BarChartPlot({
   labelWidth = 96,
   showGrid = true,
   className,
+  renderLabel,
 }: BarChartPlotProps) {
   const {
     rows,
@@ -283,17 +286,20 @@ export function BarChartPlot({
               order.map((categoryIndex, rank) => (
                 <motion.span
                   key={categories[categoryIndex]}
-                  aria-hidden="true"
+                  aria-hidden={renderLabel ? undefined : "true"}
                   className={cn(
-                    "pointer-events-none absolute top-0 left-0 truncate pr-3 text-right text-xs text-muted-foreground",
+                    "absolute top-0 left-0 pr-3 text-xs text-muted-foreground",
+                    renderLabel
+                      ? "flex items-center justify-end"
+                      : "pointer-events-none truncate text-right",
                     rank % stride !== 0 && "invisible",
                   )}
-                  style={{ width: labelWidth, lineHeight: `${slot}px` }}
+                  style={{ width: labelWidth, height: slot, lineHeight: `${slot}px` }}
                   initial={false}
                   animate={{ y: rank * slot }}
                   transition={spring}
                 >
-                  {categories[categoryIndex]}
+                  {renderLabel ? renderLabel(categories[categoryIndex]) : categories[categoryIndex]}
                 </motion.span>
               ))
             )}

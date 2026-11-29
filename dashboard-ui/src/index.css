@@ -101,9 +101,34 @@
     }
 }
 
+body {
+    background: var(--background);
+    color: var(--foreground);
+    /* Chart axis label boxes can poke past a card edge; never let that make
+       the whole page scroll sideways. */
+    overflow-x: clip;
+}
+
+/* Square look: no rounded corners anywhere (HTML boxes and SVG rects). */
+*, *::before, *::after {
+    border-radius: 0 !important;
+}
+rect {
+    rx: 0 !important;
+    ry: 0 !important;
+}
+
 @layer utilities {
     .scrollbar-hide::-webkit-scrollbar { display: none; }
     .scrollbar-hide { scrollbar-width: none; }
+
+    /* Horizontal scrollbar only: the vertical one takes no width, so the
+       content never shifts sideways. */
+    .scroll-x-only::-webkit-scrollbar { width: 0; height: 8px; }
+    .scroll-x-only::-webkit-scrollbar-track { background: transparent; }
+    .scroll-x-only::-webkit-scrollbar-thumb { background: var(--border-strong); }
+    .scroll-x-only::-webkit-scrollbar-thumb:hover { background: var(--muted-foreground); }
+    .scroll-x-only::-webkit-scrollbar-corner { background: transparent; }
 
     .mask-radial-fade {
         mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);

@@ -273,14 +273,17 @@ export function Table<T>({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="overflow-auto"
+        className="overflow-auto scroll-x-only"
         style={{ height }}
       >
         <table
           className={cn("border-collapse", sized ? "w-max" : undefined)}
           style={{
             tableLayout: "fixed",
-            minWidth: `max(100%, ${minTableWidth}px)`,
+            // A definite width is what makes the fixed layout apply; with only a
+            // min-width the browser falls back to auto layout and re-sizes the
+            // columns from whichever virtualized rows happen to be rendered.
+            ...(sized ? { minWidth: `max(100%, ${minTableWidth}px)` } : { width: `max(100%, ${minTableWidth}px)` }),
           }}
         >
           <colgroup>

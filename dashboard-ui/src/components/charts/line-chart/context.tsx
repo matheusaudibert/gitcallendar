@@ -70,7 +70,7 @@ export function useLineChartModel({
   series,
   categories,
   variant = "line",
-  curve = "monotone",
+  curve = "linear",
   domain: fixedDomain,
   activeId,
   defaultActiveId,

@@ -24,7 +24,13 @@ export type RecentRow = [
 export type RangeKey = "24h" | "7d" | "30d" | "90d";
 
 export interface Stats {
-  range: RangeKey;
+  range: RangeKey | "custom";
+  /** First and last calendar day shown (YYYY-MM-DD, Brasília) when range is "custom". */
+  from: string | null;
+  to: string | null;
+  /** Window shown, as UTC seconds: [since, until). */
+  since: number;
+  until: number;
   bucket: number;
   generated_at: number;
   tz_offset: number;
@@ -45,9 +51,9 @@ export interface Stats {
   statuses: TopRow[];
   via: TopRow[];
   recent: RecentRow[];
-  /** [local date YYYY-MM-DD, requests] */
-  daily: [string, number][];
-  daily_weeks: number;
+  /** [local date YYYY-MM-DD, requests, successes, errors, visitors], whole retention window */
+  daily: [string, number, number, number, number][];
+  retention_days: number;
   today: string;
 }
 
@@ -75,8 +81,11 @@ export async function logout(): Promise<void> {
   await fetch(`${base}/logout`, { method: "POST" });
 }
 
-export async function getStats(range: RangeKey): Promise<Stats> {
-  const res = await fetch(`${base}/stats?range=${range}`, { cache: "no-store" });
+export async function getStats(range: RangeKey, days?: { from: string; to?: string } | null): Promise<Stats> {
+  const query = days
+    ? `from=${encodeURIComponent(days.from)}&to=${encodeURIComponent(days.to ?? days.from)}`
+    : `range=${range}`;
+  const res = await fetch(`${base}/stats?${query}`, { cache: "no-store" });
   if (res.status === 401) throw new Unauthorized();
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

@@ -19,7 +19,7 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
@@ -138,11 +138,33 @@ async def dashboard_logout() -> JSONResponse:
 
 
 @router.get("/dashboard/api/stats")
-async def dashboard_stats(request: Request, range: str = Query("24h")) -> JSONResponse:
+async def dashboard_stats(
+    request: Request,
+    range: str = Query("24h"),
+    day_from: str | None = Query(None, alias="from"),
+    day_to: str | None = Query(None, alias="to"),
+) -> JSONResponse:
+    """`range` is a rolling window. `from`/`to` (YYYY-MM-DD, `to` inclusive and
+    optional) are calendar days in DASHBOARD_TZ (Brasília): from midnight of the
+    first day to midnight after the last one."""
     _enabled()
     if not _logged_in(request):
         return JSONResponse({"detail": "login required"}, status_code=401, headers=NO_STORE)
-    offset = int(datetime.now(DASHBOARD_TZ).utcoffset().total_seconds())
-    data = await asyncio.to_thread(analytics.stats, range, offset)
+    window = days = None
+    if day_from:
+        try:
+            first = datetime.strptime(day_from, "%Y-%m-%d").replace(tzinfo=DASHBOARD_TZ)
+            last = datetime.strptime(day_to or day_from, "%Y-%m-%d").replace(tzinfo=DASHBOARD_TZ)
+        except ValueError:
+            return JSONResponse({"detail": "invalid date"}, status_code=422, headers=NO_STORE)
+        if last < first:
+            first, last = last, first
+        end = (last + timedelta(days=1)).replace(tzinfo=DASHBOARD_TZ)
+        window = (int(first.timestamp()), int(end.timestamp()))
+        days = (first.strftime("%Y-%m-%d"), last.strftime("%Y-%m-%d"))
+        offset = int(first.utcoffset().total_seconds())
+    else:
+        offset = int(datetime.now(DASHBOARD_TZ).utcoffset().total_seconds())
+    data = await asyncio.to_thread(analytics.stats, range, offset, window, days)
     data["tz_offset"] = offset
     return JSONResponse(data, headers=NO_STORE)

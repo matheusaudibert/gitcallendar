@@ -2,12 +2,6 @@ import { LogOut } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { BarChart, BarChartPlot, BarChartTooltip } from "@/components/charts/bar-chart";
 import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from "@/components/charts/donut-chart";
-import {
-  HeatCalendar,
-  HeatCalendarGrid,
-  HeatCalendarLegend,
-  HeatCalendarTooltip,
-} from "@/components/charts/heat-calendar";
 import { LineChart, LineChartLegend, LineChartPlot, LineChartTooltip } from "@/components/charts/line-chart";
 import { Sparkline } from "@/components/charts/sparkline";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
@@ -16,10 +10,13 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Loader } from "@/components/motion/loader";
 import { NumberTicker } from "@/components/motion/number-ticker";
 import { Table, type TableColumn } from "@/components/motion/table";
+import { GithubUser } from "@/views/github-user";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { getStats, logout, type RangeKey, type RecentRow, type Stats, type TopRow, Unauthorized } from "@/lib/api";
-import { bucketLabel, COLORS, fmt, PALETTE, stateName, timeLabel } from "@/lib/format";
+import { bucketLabel, COLORS, dayLabel, fmt, PALETTE, stateName, timeLabel, todayInBrasilia } from "@/lib/format";
+import { type DateRange, DateRangePickerDropdown } from "@/components/motion/date-range-picker";
 import { Logo } from "@/views/logo";
+import { MonthlyRequests } from "@/views/monthly-requests";
 
 const RANGES: { value: RangeKey; label: string; seconds: number }[] = [
   { value: "24h", label: "24h", seconds: 86400 },
@@ -38,13 +35,17 @@ function readRange(): RangeKey {
 
 export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
   const [range, setRange] = useState<RangeKey>(readRange);
+  // Specific calendar days (Brasília, midnight to midnight) override the range.
+  const [days, setDays] = useState<DateRange | null>(null);
+  // Only fetch once the range is complete (an end day is picked).
+  const picked = days?.to ? days : null;
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState<string>();
   const [updatedAt, setUpdatedAt] = useState<Date>();
 
   const load = useCallback(async () => {
     try {
-      const data = await getStats(range);
+      const data = await getStats(range, picked);
       setStats(data);
       setError(undefined);
       setUpdatedAt(new Date());
@@ -52,7 +53,7 @@ export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
       if (e instanceof Unauthorized) onLoggedOut();
       else setError(e instanceof Error ? e.message : String(e));
     }
-  }, [range, onLoggedOut]);
+  }, [range, picked?.from, picked?.to, onLoggedOut]);
 
   useEffect(() => {
     load();
@@ -61,6 +62,8 @@ export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
   }, [load]);
 
   function changeRange(value: string) {
+    if (!value) return;
+    setDays(null);
     setRange(value as RangeKey);
     try {
       localStorage.setItem("gc-range", value);
@@ -74,14 +77,15 @@ export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-border border-b bg-background/80 backdrop-blur">
+      <header className="sticky top-0 z-20 border-border border-b bg-background">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <h1 className="flex items-center gap-2.5 font-semibold text-base">
             <Logo />
             gitcalendar
           </h1>
           <div className="flex flex-wrap items-center gap-3">
-            <Tabs value={range} onValueChange={changeRange} variant="segment">
+            <DaysPicker value={days} onChange={setDays} />
+            <Tabs value={picked ? "" : range} onValueChange={changeRange} variant="segment">
               <TabsList>
                 {RANGES.map((r) => (
                   <TabsTrigger key={r.value} value={r.value}>
@@ -105,7 +109,20 @@ export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
               Falha ao carregar: {error}
             </AnimatedBadge>
           ) : updatedAt ? (
-            <span>Atualizado às {updatedAt.toLocaleTimeString("pt-BR")} · atualiza a cada 60 s</span>
+            <span>
+              {picked ? (
+                <>
+                  Mostrando{" "}
+                  <strong className="font-medium text-foreground">
+                    {picked.to && picked.to !== picked.from
+                      ? `${dayLabel(picked.from)} a ${dayLabel(picked.to)}`
+                      : dayLabel(picked.from)}
+                  </strong>
+                  , das 00:00 às 24:00 (horário de Brasília) ·{" "}
+                </>
+              ) : null}
+              Atualizado às {updatedAt.toLocaleTimeString("pt-BR")} · atualiza a cada 60 s
+            </span>
           ) : null}
         </div>
 
@@ -157,7 +174,7 @@ function Content({ stats }: { stats: Stats }) {
               { id: "requests", name: "Requests", color: COLORS.green, values: timeline.requests },
               { id: "visitors", name: "Visitantes", color: COLORS.blue, values: timeline.visitors },
               { id: "errors", name: "Erros", color: COLORS.red, values: timeline.errors },
-            ]}
+            ].filter((s) => s.values.some((v) => v > 0))}
             categories={timeline.labels}
             variant="area"
             label="Requests ao longo do tempo"
@@ -172,8 +189,8 @@ function Content({ stats }: { stats: Stats }) {
         )}
       </Panel>
 
-      <Panel title="Atividade diária" description={`Requests por dia nas últimas ${stats.daily_weeks} semanas`}>
-        <ActivityCalendar stats={stats} />
+      <Panel title="Requests por dia" description="Passe o mouse sobre um dia para ver os detalhes">
+        <MonthlyRequests daily={stats.daily} today={stats.today} retentionDays={stats.retention_days} />
       </Panel>
 
       <section className="grid gap-4 lg:grid-cols-2">
@@ -204,7 +221,13 @@ function Content({ stats }: { stats: Stats }) {
           <Bars rows={stats.os_versions} labelWidth={150} color={COLORS.blue} />
         </Panel>
         <Panel title="Usuários do GitHub mais pedidos">
-          <Bars rows={stats.usernames} label={(k) => (k ? `@${k}` : "—")} labelWidth={150} color={COLORS.purple} />
+          <Bars
+            rows={stats.usernames}
+            label={(k) => (k ? `@${k}` : "—")}
+            renderLabel={(c) => (c.startsWith("@") ? <GithubUser login={c.slice(1)} /> : c)}
+            labelWidth={190}
+            color={COLORS.purple}
+          />
         </Panel>
         <Panel title="Status HTTP">
           <Bars rows={stats.statuses} label={(k) => String(k)} labelWidth={60} color={COLORS.amber} />
@@ -226,7 +249,7 @@ function Content({ stats }: { stats: Stats }) {
         </Panel>
       </section>
 
-      <Panel title="Últimas 100 requests">
+      <Panel title="Últimas 100 requests" description="Do período selecionado">
         <RecentTable rows={stats.recent} offset={offset} />
       </Panel>
     </>
@@ -236,21 +259,69 @@ function Content({ stats }: { stats: Stats }) {
 /* ------------------------------------------------------------------------ */
 
 function buildTimeline(stats: Stats) {
-  const span = RANGES.find((r) => r.value === stats.range)?.seconds ?? 86400;
-  const { bucket, tz_offset: off, generated_at: now } = stats;
+  const { bucket, tz_offset: off, since, until } = stats;
   const byTs = new Map(stats.series.map((r) => [r[0], r]));
   const labels: string[] = [];
   const requests: number[] = [];
   const visitors: number[] = [];
   const errors: number[] = [];
-  for (let t = Math.floor((now - span + off) / bucket) * bucket - off; t <= now; t += bucket) {
+  for (let t = Math.floor((since + off) / bucket) * bucket - off; t < until; t += bucket) {
     const row = byTs.get(t);
-    labels.push(bucketLabel(t, off, bucket));
+    labels.push(bucketLabel(t, off, bucket, stats.range === "custom" && stats.from === stats.to));
     requests.push(row?.[1] ?? 0);
     visitors.push(row?.[2] ?? 0);
     errors.push(row?.[3] ?? 0);
   }
   return { labels, requests, visitors, errors };
+}
+
+const PICKER_LABELS = {
+  label: "Escolher dias",
+  placeholder: "Escolher dias",
+  triggerLabel: "{label}: {summary}",
+  selectEnd: "Escolha o fim",
+  startDate: "Início",
+  endDate: "Fim",
+  selectDate: "Escolha a data",
+  chooseMonth: "Escolher mês",
+  chooseYear: "Escolher ano",
+  previousMonth: "Mês anterior",
+  nextMonth: "Próximo mês",
+  previousYear: "Ano anterior",
+  nextYear: "Próximo ano",
+  previousYears: "Anos anteriores",
+  nextYears: "Próximos anos",
+  monthChoices: "Escolha um mês de {year}",
+  yearChoices: "Escolha um ano entre {start} e {end}",
+  help: "Use as setas para navegar pelas datas. Enter ou espaço seleciona.",
+  daySelected: "{count} dia selecionado",
+  daysSelected: "{count} dias selecionados",
+  chooseStartDate: "Escolha o dia inicial",
+  chooseEndDate: "Escolha o dia final (ou clique no mesmo dia)",
+  clear: "Limpar",
+  clearLabel: "Limpar datas",
+  startSelected: "Início {date}. Escolha o dia final.",
+  rangeUnavailable: "Esse intervalo tem datas indisponíveis. Escolha outro fim.",
+  rangeSelected: "{from} a {to} selecionado.",
+  cleared: "Datas limpas.",
+  presetSelected: "{name} selecionado.",
+};
+
+/** Pick one day (click it twice) or a span of days, in Brasília time. */
+function DaysPicker({ value, onChange }: { value: DateRange | null; onChange: (v: DateRange | null) => void }) {
+  const today = todayInBrasilia();
+  return (
+    <DateRangePickerDropdown
+      value={value}
+      onValueChange={onChange}
+      max={today}
+      locale="pt-BR"
+      closeOnSelect
+      placeholder="Escolher dias"
+      labels={PICKER_LABELS}
+      triggerClassName="h-9"
+    />
+  );
 }
 
 function Panel({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
@@ -287,7 +358,7 @@ function Kpi({
   invert?: boolean;
 }) {
   return (
-    <Card size="compact" className="min-w-0">
+    <Card size="compact" className="flex h-full min-w-0 flex-col">
       <CardHeader>
         <CardDescription className="text-xs uppercase tracking-wider">{title}</CardDescription>
         <CardTitle as="div" className="font-semibold text-3xl tabular-nums">
@@ -299,7 +370,8 @@ function Kpi({
           </CardAction>
         ) : null}
       </CardHeader>
-      <CardContent className="flex min-h-10 flex-col justify-end gap-1">
+      {/* Grows to fill the card, so every hint sits on the card's bottom edge. */}
+      <CardContent className="flex min-h-10 flex-1 flex-col justify-end gap-1">
         {spark && spark.some((v) => v > 0) ? (
           <Sparkline
             data={spark}
@@ -323,11 +395,13 @@ function Bars({
   label = (k) => (k === null || k === undefined ? "Desconhecido" : String(k)),
   labelWidth = 140,
   color = COLORS.green,
+  renderLabel,
 }: {
   rows: TopRow[];
   label?: (key: TopRow[0]) => string;
   labelWidth?: number;
   color?: string;
+  renderLabel?: (category: string) => ReactNode;
 }) {
   if (!rows.length) return <Empty />;
   // Category labels must be unique for the chart; suffix any repeats.
@@ -349,7 +423,7 @@ function Bars({
       label="Ranking"
       formatValue={fmt}
     >
-      <BarChartPlot labelWidth={labelWidth} />
+      <BarChartPlot labelWidth={labelWidth} renderLabel={renderLabel} />
       <BarChartTooltip />
     </BarChart>
   );
@@ -384,47 +458,6 @@ function Donut({
         <DonutChartLegend />
       </div>
     </DonutChart>
-  );
-}
-
-function ActivityCalendar({ stats }: { stats: Stats }) {
-  const { values, maxCount, endDate } = useMemo(() => {
-    const [y, m, d] = stats.today.split("-").map(Number);
-    const end = new Date(Date.UTC(y, m - 1, d));
-    const weeks = stats.daily_weeks;
-    const monday = new Date(end);
-    monday.setUTCDate(end.getUTCDate() - ((end.getUTCDay() + 6) % 7));
-    const start = new Date(monday);
-    start.setUTCDate(monday.getUTCDate() - (weeks - 1) * 7);
-    const counts = new Map(stats.daily);
-    const max = Math.max(1, ...stats.daily.map((r) => r[1]));
-    const grid = Array.from({ length: weeks }, (_, w) =>
-      Array.from({ length: 7 }, (_, day) => {
-        const date = new Date(start);
-        date.setUTCDate(start.getUTCDate() + w * 7 + day);
-        return (counts.get(date.toISOString().slice(0, 10)) ?? 0) / max;
-      }),
-    );
-    return { values: grid, maxCount: max, endDate: end };
-  }, [stats.daily, stats.today, stats.daily_weeks]);
-
-  return (
-    <div className="overflow-x-auto">
-      <HeatCalendar
-        unit="requests"
-        weeks={stats.daily_weeks}
-        maxCount={maxCount}
-        values={values}
-        endDate={endDate}
-        color={COLORS.green}
-        labels={{ less: "Menos", more: "Mais" }}
-      >
-        <HeatCalendarGrid>
-          <HeatCalendarTooltip />
-        </HeatCalendarGrid>
-        <HeatCalendarLegend />
-      </HeatCalendar>
-    </div>
   );
 }
 
@@ -463,7 +496,12 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
         sortValue: (r) => r.row[2],
         cell: (r) => <span className="tabular-nums">{fmt(r.row[2])}</span>,
       },
-      { key: "user", header: "Usuário", width: "150px", cell: (r) => r.row[3] ?? "—" },
+      {
+        key: "user",
+        header: "Usuário",
+        width: "180px",
+        cell: (r) => (r.row[3] ? <GithubUser login={r.row[3]} /> : "—"),
+      },
       {
         key: "size",
         header: "Celular",

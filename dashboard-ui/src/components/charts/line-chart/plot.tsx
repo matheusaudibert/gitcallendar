@@ -599,8 +599,8 @@ function Series({
         fill="none"
         stroke={row.color}
         strokeWidth={strokeWidth}
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        strokeLinecap="butt"
+        strokeLinejoin="miter"
       />
     </motion.g>
   );

@@ -8,10 +8,29 @@ export function local(ts: number, offset: number) {
   return new Date((ts + offset) * 1000);
 }
 
-export function bucketLabel(ts: number, offset: number, bucket: number) {
+export function bucketLabel(ts: number, offset: number, bucket: number, hourOnly = false) {
   const d = local(ts, offset);
   const day = `${two(d.getUTCDate())}/${two(d.getUTCMonth() + 1)}`;
-  return bucket === 3600 ? `${day} ${two(d.getUTCHours())}h` : day;
+  if (bucket !== 3600) return day;
+  return hourOnly ? `${two(d.getUTCHours())}h` : `${day} ${two(d.getUTCHours())}h`;
+}
+
+/** "2026-11-20" -> "20/11/2026" */
+export function dayLabel(day: string) {
+  const [y, m, d] = day.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+/** Today's date in Brasília as YYYY-MM-DD. */
+export function todayInBrasilia() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+}
+
+/** Shifts a YYYY-MM-DD date by whole days. */
+export function shiftDay(day: string, by: number) {
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + by);
+  return d.toISOString().slice(0, 10);
 }
 
 export function timeLabel(ts: number, offset: number) {

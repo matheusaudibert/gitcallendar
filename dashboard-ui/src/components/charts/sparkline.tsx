@@ -71,7 +71,7 @@ export function Sparkline({
   labels,
   label,
   variant = "line",
-  curve = "monotone",
+  curve = "linear",
   color = "currentColor",
   height = 32,
   strokeWidth = 1.5,
@@ -189,8 +189,8 @@ export function Sparkline({
             fill="none"
             stroke="currentColor"
             strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            strokeLinecap="butt"
+            strokeLinejoin="miter"
           />
           {width > 0 && dotValue !== null && dotValue !== undefined ? (
             <motion.circle
