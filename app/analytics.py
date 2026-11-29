@@ -470,7 +470,7 @@ def stats(
             "CASE WHEN platform = 'iPhone' AND os_version IS NOT NULL "
             "THEN 'iPhone (' || os_version || ')' ELSE COALESCE(platform, '?') END"
         ),
-        "usernames": top("lower(username)", 15),
+        "usernames": top("lower(username)", 10),
         "backgrounds": top("background"),
         "colors": top("color"),
         "shapes": top("shape"),
