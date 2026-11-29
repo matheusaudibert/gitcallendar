@@ -88,7 +88,7 @@ def _connection() -> sqlite3.Connection:
 # Client / platform detection from the User-Agent
 # --------------------------------------------------------------------------
 
-_DARWIN_RE = re.compile(r"Darwin/(\d+)")
+_DARWIN_RE = re.compile(r"Darwin/(\d+)(?:\.(\d+))?")
 _IOS_RE = re.compile(r"(?:iPhone OS|CPU OS|iOS)[ /](\d+)[_.](\d+)")
 _ANDROID_RE = re.compile(r"Android (\d+(?:\.\d+)?)")
 _BOT_RE = re.compile(
@@ -97,14 +97,24 @@ _BOT_RE = re.compile(
 )
 
 
-def _ios_from_darwin(major: int) -> str | None:
-    # Darwin 25 shipped with iOS 26 (Apple jumped versions); before that
-    # iOS = Darwin - 6 (Darwin 24 -> iOS 18, 23 -> 17, ...).
-    if major >= 25:
-        return f"iOS {major + 1}"
-    if major >= 17:
-        return f"iOS {major - 6}"
-    return None
+def _ios_from_darwin(major: int, minor: int | None = None) -> str | None:
+    """iOS version behind a Darwin kernel version, as "iOS X.Y".
+
+    Checked against real phones: Darwin 27.0.0 -> iOS 27.0.x, 27.2.0 -> iOS
+    27.2 (Apple aligned Darwin with the iOS number in 2026). Darwin 25.x was
+    iOS 26.x; before that iOS = Darwin - 6 (24 -> 18, 23 -> 17, ...). The
+    patch number (27.0.1) never shows up in the User-Agent. Darwin 26 has no
+    known iOS release, so it is reported as unknown rather than guessed.
+    """
+    if major >= 27:
+        ios = major
+    elif major == 25:
+        ios = 26
+    elif 17 <= major <= 24:
+        ios = major - 6
+    else:
+        return None
+    return f"iOS {ios}.{minor}" if minor is not None else f"iOS {ios}"
 
 
 def classify_user_agent(ua: str) -> tuple[str, str, str | None]:
@@ -117,7 +127,7 @@ def classify_user_agent(ua: str) -> tuple[str, str, str | None]:
     if m:
         os_version = f"iOS {m.group(1)}.{m.group(2)}"
     elif (d := _DARWIN_RE.search(ua)) and "Mac OS X" not in ua:
-        os_version = _ios_from_darwin(int(d.group(1)))
+        os_version = _ios_from_darwin(int(d.group(1)), int(d.group(2)) if d.group(2) else None)
     if (a := _ANDROID_RE.search(ua)) and os_version is None:
         os_version = f"Android {a.group(1)}"
 
