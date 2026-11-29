@@ -463,7 +463,7 @@ def stats(
         "series": [list(r) for r in series],
         "countries": top("CASE WHEN country = 'BR' THEN 'BR' ELSE 'Outro' END", 2),
         "states": top("region", 27, "AND country = 'BR' AND region IS NOT NULL"),
-        "cities": top("city || ' · ' || COALESCE(region, '?')", 20, "AND country = 'BR' AND city IS NOT NULL"),
+        "cities": top("city || ' (' || COALESCE(region, '?') || ')'", 20, "AND country = 'BR' AND city IS NOT NULL"),
         "devices": sorted(([k, *v] for k, v in devices.items()), key=lambda r: -r[1])[:15],
         "clients": top("client"),
         "os_versions": top("COALESCE(platform, '?') || ' · ' || COALESCE(os_version, 'versão ?')"),

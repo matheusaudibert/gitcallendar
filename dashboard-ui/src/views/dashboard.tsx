@@ -17,6 +17,7 @@ import { bucketLabel, COLORS, dayLabel, fmt, PALETTE, stateName, timeLabel, toda
 import { type DateRange, DateRangePickerDropdown } from "@/components/motion/date-range-picker";
 import { Logo } from "@/views/logo";
 import { MonthlyRequests } from "@/views/monthly-requests";
+import { OsLabel } from "@/views/os-label";
 
 const RANGES: { value: RangeKey; label: string; seconds: number }[] = [
   { value: "24h", label: "24h", seconds: 86400 },
@@ -506,14 +507,14 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
         key: "size",
         header: "Celular",
         width: "130px",
-        cell: (r) => `${r.row[4]}×${r.row[5]}${r.row[6] ? "" : " (padrão)"}`,
+        cell: (r) => `${r.row[4]}×${r.row[5]}`,
       },
       { key: "client", header: "Cliente", width: "160px", cell: (r) => r.row[7] ?? "—" },
       {
         key: "os",
         header: "Sistema",
         width: "130px",
-        cell: (r) => [r.row[8], r.row[9]].filter(Boolean).join(" · ") || "—",
+        cell: (r) => <OsLabel platform={r.row[8]} version={r.row[9]} />,
       },
       {
         key: "place",
@@ -522,7 +523,7 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
         cell: (r) => {
           const [, , , , , , , , , , country, region, city] = r.row;
           if (country !== "BR") return <span className="text-muted-foreground">Outro</span>;
-          return city ? `${city} · ${region ?? "?"}` : region ? stateName(region) : "Brasil";
+          return city ? `${city} (${region ?? "?"})` : region ? stateName(region) : "Brasil";
         },
       },
       { key: "theme", header: "Tema", width: "170px", cell: (r) => `${r.row[14]}/${r.row[15]}/${r.row[16]}` },
