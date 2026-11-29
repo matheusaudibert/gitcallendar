@@ -17,7 +17,6 @@ import { bucketLabel, COLORS, dayLabel, fmt, PALETTE, stateName, timeLabel, toda
 import { type DateRange, DateRangePickerDropdown } from "@/components/motion/date-range-picker";
 import { Logo } from "@/views/logo";
 import { MonthlyRequests } from "@/views/monthly-requests";
-import { OsLabel } from "@/views/os-label";
 
 const RANGES: { value: RangeKey; label: string; seconds: number }[] = [
   { value: "24h", label: "24h", seconds: 86400 },
@@ -462,6 +461,12 @@ function Donut({
   );
 }
 
+/** "iPhone (iOS 27.2)" for iPhones with a known version; otherwise just the platform. */
+function osLabel(platform: string | null, version: string | null) {
+  if (platform === "iPhone" && version) return `iPhone (${version})`;
+  return platform ?? "—";
+}
+
 type RecentItem = { id: string; row: RecentRow };
 
 function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
@@ -514,7 +519,7 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
         key: "os",
         header: "Sistema",
         width: "130px",
-        cell: (r) => <OsLabel platform={r.row[8]} version={r.row[9]} />,
+        cell: (r) => osLabel(r.row[8], r.row[9]),
       },
       {
         key: "place",

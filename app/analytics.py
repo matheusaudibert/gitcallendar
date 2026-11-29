@@ -466,7 +466,10 @@ def stats(
         "cities": top("city || ' (' || COALESCE(region, '?') || ')'", 20, "AND country = 'BR' AND city IS NOT NULL"),
         "devices": sorted(([k, *v] for k, v in devices.items()), key=lambda r: -r[1])[:15],
         "clients": top("client"),
-        "os_versions": top("COALESCE(platform, '?') || ' · ' || COALESCE(os_version, 'versão ?')"),
+        "os_versions": top(
+            "CASE WHEN platform = 'iPhone' AND os_version IS NOT NULL "
+            "THEN 'iPhone (' || os_version || ')' ELSE COALESCE(platform, '?') END"
+        ),
         "usernames": top("lower(username)", 15),
         "backgrounds": top("background"),
         "colors": top("color"),
