@@ -78,7 +78,7 @@ export function DashboardView({ onLoggedOut }: { onLoggedOut: () => void }) {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <h1 className="flex items-center gap-2.5 font-semibold text-base">
             <Logo />
-            gitcalendar · consumo
+            gitcalendar
           </h1>
           <div className="flex flex-wrap items-center gap-3">
             <Tabs value={range} onValueChange={changeRange} variant="segment">

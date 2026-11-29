@@ -41,7 +41,7 @@ export function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
           <CardHeader>
             <CardTitle as="h2" className="flex items-center gap-2.5">
               <Logo />
-              gitcalendar · consumo
+              gitcalendar
             </CardTitle>
             <CardDescription>Entre para ver o uso da API.</CardDescription>
           </CardHeader>
@@ -91,7 +91,6 @@ export function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
             >
               Entrar
             </StatefulButton>
-            <p className="text-center text-muted-foreground text-xs">Você continua conectado neste navegador por 1 ano.</p>
           </CardFooter>
         </Card>
       </form>
