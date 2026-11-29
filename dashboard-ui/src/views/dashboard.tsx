@@ -147,7 +147,7 @@ function Content({ stats }: { stats: Stats }) {
   return (
     <>
       <section className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <Kpi title="Requests" value={totals.requests} spark={timeline.requests} color={COLORS.green} />
+        <Kpi title="Requests" value={totals.requests} hint="Número total de requests" spark={timeline.requests} color={COLORS.green} />
         <Kpi
           title="Visitantes únicos"
           value={totals.visitors}
