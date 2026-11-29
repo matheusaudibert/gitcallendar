@@ -29,6 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import analytics
 from .cache import DEFAULT_TTL_SECONDS, TTLCache
+from .dashboard import assets_app as dashboard_assets
 from .dashboard import router as dashboard_router
 from .clock import today as clock_today
 from .github_client import (
@@ -66,6 +67,7 @@ app = FastAPI(
     openapi_url=None,
 )
 app.include_router(dashboard_router)
+app.mount("/dashboard/assets", dashboard_assets, name="dashboard-assets")
 
 _log = logging.getLogger("gitcalendar.analytics")
 

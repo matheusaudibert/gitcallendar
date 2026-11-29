@@ -359,6 +359,7 @@ def record(
 # --------------------------------------------------------------------------
 
 RANGES = {"24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
+DAILY_WEEKS = 26
 
 
 def stats(range_key: str, tz_offset_seconds: int) -> dict:
@@ -406,6 +407,13 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
                       os_version, country, region, city, via, background, color, shape
                FROM requests ORDER BY id DESC LIMIT 100"""
         ).fetchall()
+        # Requests per local calendar day for the activity calendar; always the
+        # last DAILY_WEEKS weeks, independent of the selected range.
+        daily = conn.execute(
+            """SELECT date(ts + ?, 'unixepoch') AS day, COUNT(*) FROM requests
+               WHERE ts >= ? GROUP BY day ORDER BY day""",
+            (tz_offset_seconds, now - (DAILY_WEEKS + 1) * 7 * 86400),
+        ).fetchall()
 
     devices: dict[str, list[int]] = {}
     for width, height, size_given, platform, n, v in device_rows:
@@ -441,4 +449,7 @@ def stats(range_key: str, tz_offset_seconds: int) -> dict:
         "statuses": top("status"),
         "via": top("via"),
         "recent": [list(r) for r in recent],
+        "daily": [list(r) for r in daily],
+        "daily_weeks": DAILY_WEEKS,
+        "today": time.strftime("%Y-%m-%d", time.gmtime(now + tz_offset_seconds)),
     }
