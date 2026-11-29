@@ -77,12 +77,15 @@ DASHBOARD_HOSTS = {
 }
 
 
-@router.get("/", include_in_schema=False)
-async def root(request: Request):
+async def dashboard_host_only(request: Request, call_next):
+    """HTTP middleware (registered in main.py): on a dashboard host, anything
+    outside /dashboard - the root, /graph, typos - goes to the dashboard."""
     host = request.headers.get("host", "").split(":")[0].lower()
-    if host in DASHBOARD_HOSTS:
+    path = request.url.path
+    inside = path == "/dashboard" or (path.startswith("/dashboard/") and path != "/dashboard/")
+    if host in DASHBOARD_HOSTS and not inside:
         return RedirectResponse("/dashboard", status_code=302)
-    raise HTTPException(status_code=404)
+    return await call_next(request)
 
 
 @router.get("/dashboard")

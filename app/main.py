@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import analytics
 from .cache import DEFAULT_TTL_SECONDS, TTLCache
 from .dashboard import assets_app as dashboard_assets
+from .dashboard import dashboard_host_only
 from .dashboard import router as dashboard_router
 from .clock import today as clock_today
 from .github_client import (
@@ -97,6 +98,11 @@ async def _record_usage(request: Request, call_next):
     except Exception:  # noqa: BLE001 - analytics must never break the API
         _log.exception("failed to record request")
     return response
+
+
+# Registered after _record_usage so it runs first (outermost): on the dashboard
+# host every other path is redirected before anything is recorded.
+app.middleware("http")(dashboard_host_only)
 
 # Two cache layers in front of GitHub, both keyed only by user + year — never
 # by the rendering options — so every personalization of the same profile
