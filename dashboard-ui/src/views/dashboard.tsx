@@ -12,7 +12,16 @@ import { NumberTicker } from "@/components/motion/number-ticker";
 import { Table, type TableColumn } from "@/components/motion/table";
 import { GithubUser } from "@/views/github-user";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
-import { getStats, logout, type RangeKey, type RecentRow, type Stats, type TopRow, Unauthorized } from "@/lib/api";
+import {
+  type FailureRow,
+  getStats,
+  logout,
+  type RangeKey,
+  type RecentRow,
+  type Stats,
+  type TopRow,
+  Unauthorized,
+} from "@/lib/api";
 import { bucketLabel, COLORS, dayLabel, fmt, PALETTE, stateName, timeLabel, todayInBrasilia } from "@/lib/format";
 import { type DateRange, DateRangePickerDropdown } from "@/components/motion/date-range-picker";
 import { Logo } from "@/views/logo";
@@ -155,7 +164,7 @@ function Content({ stats }: { stats: Stats }) {
           spark={timeline.visitors}
           color={COLORS.blue}
         />
-        <Kpi title="Perfis do GitHub" value={totals.usernames} hint="usernames distintos" />
+        <Kpi title="Perfis do GitHub" value={totals.usernames} hint="Usernames distintos" />
         <Kpi
           title="Erros"
           value={totals.errors}
@@ -164,7 +173,7 @@ function Content({ stats }: { stats: Stats }) {
           color={COLORS.red}
           invert
         />
-        <Kpi title="Tempo médio" value={totals.avg_ms} suffix=" ms" hint={`p95: ${fmt(totals.p95_ms)} ms`} />
+        <Kpi title="Tempo médio" value={totals.avg_ms} suffix=" ms" hint={`P95: ${fmt(totals.p95_ms)} ms`} />
       </section>
 
       <Panel title="Requests ao longo do tempo">
@@ -248,6 +257,19 @@ function Content({ stats }: { stats: Stats }) {
           <Donut rows={stats.languages} totalLabel="requests" compact />
         </Panel>
       </section>
+
+      <Panel title="Motivos dos erros" description="Por que as requests com erro falharam, no período selecionado">
+        <Bars rows={stats.error_reasons} labelWidth={220} color={COLORS.red} />
+      </Panel>
+
+      <Panel
+        title="Requests com erro"
+        description={`Todas as ${fmt(stats.failures.length)} do período selecionado, com o motivo${
+          stats.failures.length >= 1000 ? " (mostrando as 1000 mais recentes)" : ""
+        }`}
+      >
+        <FailureTable rows={stats.failures} offset={offset} />
+      </Panel>
 
       <Panel title="Últimas 100 requests" description="Do período selecionado">
         <RecentTable rows={stats.recent} offset={offset} />
@@ -487,6 +509,10 @@ function fitWidth(header: string, values: string[], extra = 0) {
 
 function placeLabel(row: RecentRow) {
   const [, , , , , , , , , , country, region, city] = row;
+  return place(country, region, city);
+}
+
+function place(country: string | null, region: string | null, city: string | null) {
   if (country !== "BR") return "Outro";
   return city ? `${city} (${region ?? "?"})` : region ? stateName(region) : "Brasil";
 }
@@ -499,6 +525,7 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
     const client = (r: RecentRow) => r[7] ?? "—";
     const os = (r: RecentRow) => osLabel(r[8], r[9]);
     const theme = (r: RecentRow) => `${r[14]}/${r[15]}/${r[16]}`;
+    const reason = (r: RecentRow) => (r[17] ? (r[18] ? `${r[17]}: ${r[18]}` : r[17]) : "—");
     const fit = (header: string, get: (r: RecentRow) => string, extra = 0) => fitWidth(header, rows.map(get), extra);
     return [
       {
@@ -548,6 +575,12 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
       },
       { key: "theme", header: "Tema", width: fit("Tema", theme), cell: (r) => theme(r.row) },
       {
+        key: "error",
+        header: "Erro",
+        width: fit("Erro", reason),
+        cell: (r) => (r.row[17] ? <span className="text-destructive">{reason(r.row)}</span> : "—"),
+      },
+      {
         key: "via",
         header: "Via",
         width: "100px",
@@ -568,6 +601,74 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
       getRowId={(r) => r.id}
       resizable
       height={440}
+      rowHeight={44}
+      className="rounded-xl"
+    />
+  );
+}
+
+type FailureItem = { id: string; row: FailureRow };
+
+function FailureTable({ rows, offset }: { rows: FailureRow[]; offset: number }) {
+  const data = useMemo<FailureItem[]>(() => rows.map((row, i) => ({ id: `${row[0]}-${i}`, row })), [rows]);
+  const columns = useMemo<TableColumn<FailureItem>[]>(() => {
+    const reason = (r: FailureRow) => r[4] ?? `HTTP ${r[1]}`;
+    const detail = (r: FailureRow) => r[5] ?? "—";
+    const user = (r: FailureRow) => (r[3] ? `@${r[3]}` : "—");
+    const client = (r: FailureRow) => r[6] ?? "—";
+    const os = (r: FailureRow) => osLabel(r[7], r[8]);
+    const where = (r: FailureRow) => place(r[9], r[10], r[11]);
+    const fit = (header: string, get: (r: FailureRow) => string, extra = 0) => fitWidth(header, rows.map(get), extra);
+    return [
+      {
+        key: "when",
+        header: "Quando",
+        width: fitWidth("Quando", rows.map((r) => timeLabel(r[0], offset))),
+        sortable: true,
+        sortValue: (r) => r.row[0],
+        cell: (r) => <span className="tabular-nums">{timeLabel(r.row[0], offset)}</span>,
+      },
+      {
+        key: "status",
+        header: "Status",
+        width: "96px",
+        sortable: true,
+        sortValue: (r) => r.row[1],
+        cell: (r) => (
+          <AnimatedBadge size="sm" status="danger">
+            {r.row[1]}
+          </AnimatedBadge>
+        ),
+      },
+      {
+        key: "reason",
+        header: "Motivo",
+        width: fit("Motivo", reason),
+        sortable: true,
+        sortValue: (r) => reason(r.row),
+        cell: (r) => <span className="text-destructive">{reason(r.row)}</span>,
+      },
+      { key: "detail", header: "Detalhe", width: fit("Detalhe", detail), cell: (r) => detail(r.row) },
+      {
+        key: "user",
+        header: "Usuário",
+        width: fit("Usuário", user, 28),
+        cell: (r) => (r.row[3] ? <GithubUser login={r.row[3]} /> : "—"),
+      },
+      { key: "client", header: "Cliente", width: fit("Cliente", client), cell: (r) => client(r.row) },
+      { key: "os", header: "Sistema", width: fit("Sistema", os), cell: (r) => os(r.row) },
+      { key: "place", header: "Local", width: fit("Local", where), cell: (r) => where(r.row) },
+    ];
+  }, [rows, offset]);
+
+  if (!rows.length) return <Empty />;
+  return (
+    <Table
+      data={data}
+      columns={columns}
+      getRowId={(r) => r.id}
+      resizable
+      height={Math.min(440, 52 + rows.length * 44)}
       rowHeight={44}
       className="rounded-xl"
     />

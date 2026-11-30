@@ -19,6 +19,23 @@ export type RecentRow = [
   background: string,
   color: string,
   shape: string,
+  error: string | null,
+  errorDetail: string | null,
+];
+
+export type FailureRow = [
+  ts: number,
+  status: number,
+  durationMs: number,
+  username: string | null,
+  error: string | null,
+  errorDetail: string | null,
+  client: string | null,
+  platform: string | null,
+  osVersion: string | null,
+  country: string | null,
+  region: string | null,
+  city: string | null,
 ];
 
 export type RangeKey = "24h" | "7d" | "30d" | "90d";
@@ -51,6 +68,10 @@ export interface Stats {
   statuses: TopRow[];
   via: TopRow[];
   recent: RecentRow[];
+  /** Why requests failed: [reason, requests, visitors] */
+  error_reasons: TopRow[];
+  /** Every failed request of the period (newest first, capped at 1000). */
+  failures: FailureRow[];
   /** [local date YYYY-MM-DD, requests, successes, errors, visitors], whole retention window */
   daily: [string, number, number, number, number][];
   retention_days: number;

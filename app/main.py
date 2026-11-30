@@ -80,24 +80,36 @@ async def _record_usage(request: Request, call_next):
     if request.url.path != "/graph" or request.method != "GET":
         return await call_next(request)
     started = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        # Unhandled crash: the client gets a 500; keep the reason before re-raising.
+        await _record(request, started, 500, "Erro interno do servidor", f"{type(exc).__name__}: {exc}")
+        raise
+    reason, detail = getattr(request.state, "error", None) or (None, None)
+    await _record(request, started, response.status_code, reason, detail)
+    return response
+
+
+async def _record(request: Request, started: float, status: int, error: str | None, error_detail: str | None) -> None:
     try:
         qp = dict(request.query_params)
         width, height = _resolve_resolution(qp.get("width"), qp.get("height"))
         origin = analytics.resolve_origin(request.headers, request.client.host if request.client else None)
         await asyncio.to_thread(
             analytics.record,
-            status=response.status_code,
+            status=status,
             duration_ms=int((time.perf_counter() - started) * 1000),
             query=qp,
             user_agent=request.headers.get("user-agent", ""),
             origin=origin,
             width=width,
             height=height,
+            error=error,
+            error_detail=error_detail,
         )
     except Exception:  # noqa: BLE001 - analytics must never break the API
         _log.exception("failed to record request")
-    return response
 
 
 # Registered after _record_usage so it runs first (outermost): on the dashboard
@@ -201,6 +213,10 @@ async def _wallpaper_validation_error_handler(request: Request, exc: RequestVali
     if request.url.path != "/graph":
         return await request_validation_exception_handler(request, exc)
 
+    problems = "; ".join(
+        f"{'.'.join(str(p) for p in err.get('loc', ())[1:]) or '?'}: {err.get('msg', '')}" for err in exc.errors()
+    )
+    request.state.error = ("Parâmetros inválidos", problems)
     qp = request.query_params
     width, height = _resolve_resolution(qp.get("width"), qp.get("height"))
     background = qp.get("background", "github")
@@ -231,8 +247,23 @@ async def _not_found_handler(request: Request, exc: StarletteHTTPException):
     return await http_exception_handler(request, exc)
 
 
+def _error_reason(exc: HTTPException) -> str:
+    """Short category for the dashboard, from what made the request fail."""
+    cause = exc.__cause__
+    if isinstance(cause, GitHubUserNotFoundError):
+        return "Usuário não existe no GitHub"
+    if isinstance(cause, GitHubFetchError):
+        return "Falha ao buscar no GitHub"
+    if isinstance(cause, ValueError):
+        return "Opções inválidas"
+    if exc.status_code == 400:
+        return "Username inválido"
+    return f"HTTP {exc.status_code}"
+
+
 @app.get("/graph")
 async def get_wallpaper(
+    request: Request,
     username: str = Query(..., description="GitHub username to render"),
     width: str | None = Query(
         None,
@@ -305,6 +336,7 @@ async def get_wallpaper(
             },
         )
     except HTTPException as exc:
+        request.state.error = (_error_reason(exc), str(exc.detail))
         # Always hand back an image, even on failure, so automation that
         # expects one (e.g. an iOS Shortcut setting the wallpaper on a
         # schedule) never breaks on a bare JSON error body — still themed

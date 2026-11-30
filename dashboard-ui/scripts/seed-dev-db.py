@@ -32,15 +32,22 @@ for _ in range(1400):
     w, h, given = random.choice(sizes)
     client, platform, osv = random.choices(clients, [50, 15, 15, 12, 8])[0]
     status = random.choices([200, 404, 422, 502], [94, 3, 2, 1])[0]
-    rows.append((ts, status, random.randint(40, 1400), random.choice(users), w, h, given,
+    user = random.choice(users)
+    error, detail = {
+        200: (None, None),
+        404: ("Usuário não existe no GitHub", f"GitHub user '{user}' not found"),
+        422: ("Parâmetros inválidos", "shape: Input should be 'rounded', 'square' or 'circle'"),
+        502: ("Falha ao buscar no GitHub", "Could not reach GitHub after 3 attempts: GitHub returned HTTP 503"),
+    }[status]
+    rows.append((ts, status, random.randint(40, 1400), user, w, h, given,
                  random.choice(["rounded", "circle", "square"]), random.choice(["github", "dark", "light"]),
                  random.choice(["green", "blue", "purple", "red"]), random.choice(["en", "pt"]),
                  client, platform, osv, "dev-seed", f"v{random.randint(1, 260)}", country, region, city,
-                 random.choices(["vercel", "direto"], [95, 5])[0]))
+                 random.choices(["vercel", "direto"], [95, 5])[0], error, detail))
 conn.executemany(
     """INSERT INTO requests (ts, status, duration_ms, username, width, height, size_given, shape, background, color,
-       language, client, platform, os_version, user_agent, visitor, country, region, city, via)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+       language, client, platform, os_version, user_agent, visitor, country, region, city, via, error, error_detail)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
     rows,
 )
 print(f"[dev] {len(rows)} requisições falsas em {analytics.DB_PATH}")

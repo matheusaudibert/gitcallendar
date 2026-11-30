@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS requests (
     country     TEXT,
     region      TEXT,
     city        TEXT,
-    via         TEXT
+    via         TEXT,
+    error       TEXT,
+    error_detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests(ts);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -66,6 +68,31 @@ _salt: str = ""
 _inserts_since_prune = 0
 
 
+# Reason recorded for rows stored before the error columns existed, inferred
+# from the status code (the only thing kept for them).
+_LEGACY_ERRORS = {
+    400: "Username inválido",
+    404: "Usuário não existe no GitHub",
+    422: "Parâmetros inválidos",
+    502: "Falha ao buscar no GitHub",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(requests)")}
+    if "error" in cols:
+        return
+    conn.execute("ALTER TABLE requests ADD COLUMN error TEXT")
+    conn.execute("ALTER TABLE requests ADD COLUMN error_detail TEXT")
+    note = "Registrada antes de o motivo ser salvo; motivo deduzido pelo status HTTP."
+    for status, reason in _LEGACY_ERRORS.items():
+        conn.execute("UPDATE requests SET error = ?, error_detail = ? WHERE status = ?", (reason, note, status))
+    conn.execute(
+        "UPDATE requests SET error = 'HTTP ' || status, error_detail = ? WHERE status >= 400 AND error IS NULL",
+        (note,),
+    )
+
+
 def _connection() -> sqlite3.Connection:
     global _conn, _salt
     if _conn is None:
@@ -74,6 +101,7 @@ def _connection() -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SCHEMA)
+        _migrate(conn)
         row = conn.execute("SELECT value FROM meta WHERE key='salt'").fetchone()
         if row:
             _salt = row[0]
@@ -324,8 +352,14 @@ def record(
     origin: Origin,
     width: int,
     height: int,
+    error: str | None = None,
+    error_detail: str | None = None,
 ) -> None:
     global _inserts_since_prune
+    if status < 400:
+        error = error_detail = None
+    elif not error:
+        error = f"HTTP {status}"
     client, platform, os_version = classify_user_agent(user_agent)
     country, region, city = _geo_lookup(origin.ip)
     with _lock:
@@ -333,8 +367,8 @@ def record(
         conn.execute(
             """INSERT INTO requests (ts, status, duration_ms, username, width, height, size_given,
                    shape, background, color, language, client, platform, os_version, user_agent,
-                   visitor, country, region, city, via)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   visitor, country, region, city, via, error, error_detail)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 int(time.time()),
                 status,
@@ -356,6 +390,8 @@ def record(
                 (region or "")[:80] or None,
                 (city or "")[:80] or None,
                 origin.via,
+                (error or "")[:120] or None,
+                (error_detail or "")[:1000] or None,
             ),
         )
         _inserts_since_prune += 1
@@ -425,8 +461,16 @@ def stats(
         )
         recent = q(
             """SELECT ts, status, duration_ms, username, width, height, size_given, client, platform,
-                      os_version, country, region, city, via, background, color, shape
+                      os_version, country, region, city, via, background, color, shape,
+                      error, error_detail
                FROM requests WHERE ts >= ? AND ts < ? ORDER BY ts DESC, id DESC LIMIT 100"""
+        )
+        # Every failed request of the period (capped), with its reason.
+        failures = q(
+            """SELECT ts, status, duration_ms, username, error, error_detail, client, platform,
+                      os_version, country, region, city
+               FROM requests WHERE ts >= ? AND ts < ? AND status >= 400
+               ORDER BY ts DESC, id DESC LIMIT 1000"""
         )
         # Requests per local calendar day (total, successes, errors, visitors) for the
         # monthly view; the whole retention window, independent of the range.
@@ -476,6 +520,8 @@ def stats(
         "shapes": top("shape"),
         "languages": top("language"),
         "statuses": top("status"),
+        "error_reasons": top("COALESCE(error, 'HTTP ' || status)", 20, "AND status >= 400"),
+        "failures": [list(r) for r in failures],
         "via": top("via"),
         "recent": [list(r) for r in recent],
         "daily": [list(r) for r in daily],
