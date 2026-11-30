@@ -469,14 +469,42 @@ function osLabel(platform: string | null, version: string | null) {
 
 type RecentItem = { id: string; row: RecentRow };
 
+let measureCtx: CanvasRenderingContext2D | null = null;
+/** Rendered width in px of `text` at the table's 14px body font. */
+function textWidth(text: string) {
+  if (!measureCtx) {
+    measureCtx = document.createElement("canvas").getContext("2d");
+    if (measureCtx) measureCtx.font = `14px ${getComputedStyle(document.body).fontFamily}`;
+  }
+  return measureCtx ? measureCtx.measureText(text).width : text.length * 8;
+}
+
+/** Column width that fits the header and the longest value without cutting it ("…"). */
+function fitWidth(header: string, values: string[], extra = 0) {
+  const longest = Math.max(textWidth(header) + 24, ...values.map((v) => textWidth(v) + extra));
+  return `${Math.ceil(longest + 32 + 4)}px`; // px-4 on both sides + a little slack
+}
+
+function placeLabel(row: RecentRow) {
+  const [, , , , , , , , , , country, region, city] = row;
+  if (country !== "BR") return "Outro";
+  return city ? `${city} (${region ?? "?"})` : region ? stateName(region) : "Brasil";
+}
+
 function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
   const data = useMemo<RecentItem[]>(() => rows.map((row, i) => ({ id: `${row[0]}-${i}`, row })), [rows]);
-  const columns = useMemo<TableColumn<RecentItem>[]>(
-    () => [
+  const columns = useMemo<TableColumn<RecentItem>[]>(() => {
+    const user = (r: RecentRow) => (r[3] ? `@${r[3]}` : "—");
+    const size = (r: RecentRow) => `${r[4]}×${r[5]}`;
+    const client = (r: RecentRow) => r[7] ?? "—";
+    const os = (r: RecentRow) => osLabel(r[8], r[9]);
+    const theme = (r: RecentRow) => `${r[14]}/${r[15]}/${r[16]}`;
+    const fit = (header: string, get: (r: RecentRow) => string, extra = 0) => fitWidth(header, rows.map(get), extra);
+    return [
       {
         key: "when",
         header: "Quando",
-        width: "140px",
+        width: fitWidth("Quando", rows.map((r) => timeLabel(r[0], offset))),
         sortable: true,
         sortValue: (r) => r.row[0],
         cell: (r) => <span className="tabular-nums">{timeLabel(r.row[0], offset)}</span>,
@@ -496,7 +524,7 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
       {
         key: "ms",
         header: "ms",
-        width: "72px",
+        width: fitWidth("ms", rows.map((r) => fmt(r[2]))),
         align: "right",
         sortable: true,
         sortValue: (r) => r.row[2],
@@ -505,33 +533,20 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
       {
         key: "user",
         header: "Usuário",
-        width: "180px",
+        width: fit("Usuário", user, 28), // avatar + gap
         cell: (r) => (r.row[3] ? <GithubUser login={r.row[3]} /> : "—"),
       },
-      {
-        key: "size",
-        header: "Celular",
-        width: "130px",
-        cell: (r) => `${r.row[4]}×${r.row[5]}`,
-      },
-      { key: "client", header: "Cliente", width: "160px", cell: (r) => r.row[7] ?? "—" },
-      {
-        key: "os",
-        header: "Sistema",
-        width: "130px",
-        cell: (r) => osLabel(r.row[8], r.row[9]),
-      },
+      { key: "size", header: "Celular", width: fit("Celular", size), cell: (r) => size(r.row) },
+      { key: "client", header: "Cliente", width: fit("Cliente", client), cell: (r) => client(r.row) },
+      { key: "os", header: "Sistema", width: fit("Sistema", os), cell: (r) => os(r.row) },
       {
         key: "place",
         header: "Local",
-        width: "190px",
-        cell: (r) => {
-          const [, , , , , , , , , , country, region, city] = r.row;
-          if (country !== "BR") return <span className="text-muted-foreground">Outro</span>;
-          return city ? `${city} (${region ?? "?"})` : region ? stateName(region) : "Brasil";
-        },
+        width: fit("Local", placeLabel),
+        cell: (r) =>
+          r.row[10] !== "BR" ? <span className="text-muted-foreground">Outro</span> : placeLabel(r.row),
       },
-      { key: "theme", header: "Tema", width: "170px", cell: (r) => `${r.row[14]}/${r.row[15]}/${r.row[16]}` },
+      { key: "theme", header: "Tema", width: fit("Tema", theme), cell: (r) => theme(r.row) },
       {
         key: "via",
         header: "Via",
@@ -542,9 +557,8 @@ function RecentTable({ rows, offset }: { rows: RecentRow[]; offset: number }) {
           </AnimatedBadge>
         ),
       },
-    ],
-    [offset],
-  );
+    ];
+  }, [rows, offset]);
 
   if (!rows.length) return <Empty />;
   return (

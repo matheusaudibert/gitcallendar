@@ -394,7 +394,7 @@ export function Table<T>({
                         <td
                           key={column.key}
                           className={cn(
-                            "truncate px-4 text-foreground",
+                            "whitespace-nowrap px-4 text-foreground",
                             alignText(column.align),
                           )}
                         >

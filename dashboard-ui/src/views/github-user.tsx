@@ -17,7 +17,7 @@ export function GithubUser({ login, size = 20 }: { login: string; size?: number 
         loading="lazy"
         className="shrink-0 bg-muted"
       />
-      <span className="truncate">@{login}</span>
+      <span className="whitespace-nowrap">@{login}</span>
     </a>
   );
 }
